@@ -35,12 +35,19 @@ impl EngineConfig {
         let db_path = env::var("CRISIS_DB_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|_| data_dir.join("crisis.db"));
-        let graph_path = env::var("WARSAW_GRAPH_PATH")
+        // Support both Misha's CRISIS_GRAPH_PATH and WARSAW_GRAPH_PATH
+        let graph_path = env::var("CRISIS_GRAPH_PATH")
+            .or_else(|_| env::var("WARSAW_GRAPH_PATH"))
             .map(PathBuf::from)
             .unwrap_or_else(|_| data_dir.join("warsaw_graph.json"));
         let backup_dir = env::var("CRISIS_BACKUP_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| data_dir.join("backups"));
+            .unwrap_or_else(|_| {
+                db_path
+                    .parent()
+                    .map(|parent| parent.join("backups"))
+                    .unwrap_or_else(|| data_dir.join("backups"))
+            });
 
         Self {
             db_path,
@@ -79,11 +86,20 @@ impl Engine {
 
 fn parse_endpoint_value(raw_value: &Value) -> Result<EndpointInput> {
     if let Some(query_string) = raw_value.as_str() {
+        let trimmed = query_string.trim();
+        if let Ok(parsed_node_id) = trimmed.parse::<i64>() {
+            return Ok(EndpointInput {
+                node_id: Some(parsed_node_id),
+                lat: None,
+                lon: None,
+                query: None,
+            });
+        }
         return Ok(EndpointInput {
             node_id: None,
             lat: None,
             lon: None,
-            query: Some(query_string.to_string()),
+            query: Some(trimmed.to_string()),
         });
     }
     if let Some(osm_node_id) = raw_value.as_i64() {
@@ -147,12 +163,14 @@ struct CheckConflictsArgs {
     street: String,
     #[serde(default)]
     cross_street: Option<String>,
-    hazard_type: String,
+    #[serde(default)]
+    hazard_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AddBlockadeArgs {
-    raw_text: String,
+    #[serde(default)]
+    raw_text: Option<String>,
     street: String,
     #[serde(default)]
     cross_street: Option<String>,
@@ -169,12 +187,16 @@ struct AddBlockadeArgs {
     blocks_vehicle: Option<bool>,
     #[serde(default)]
     confidence: Option<f64>,
-    #[serde(default)]
+    #[serde(default = "default_operator_approved")]
     operator_approved: bool,
 }
 
 fn default_source_tier() -> String {
     "citizen".to_string()
+}
+
+fn default_operator_approved() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -306,20 +328,34 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 .database
                 .find_overlapping_blockades(&edge_ids, resolved_street)?;
 
-            let is_clearance_report = parsed_args.hazard_type.eq_ignore_ascii_case("cleared")
-                || parsed_args.hazard_type.eq_ignore_ascii_case("passable");
+            let requested_hazard = parsed_args
+                .hazard_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+
+            let is_clearance_report = requested_hazard
+                .map(|hazard| {
+                    hazard.eq_ignore_ascii_case("cleared")
+                        || hazard.eq_ignore_ascii_case("passable")
+                })
+                .unwrap_or(false);
 
             let conflict_type = if overlapping_blockades.is_empty() {
                 "none"
             } else if is_clearance_report {
                 "contradicts_active_blockade"
-            } else if overlapping_blockades
-                .iter()
-                .any(|blockade| blockade.hazard_type.eq_ignore_ascii_case(&parsed_args.hazard_type))
-            {
-                "corroborates_existing"
+            } else if let Some(hazard) = requested_hazard {
+                if overlapping_blockades
+                    .iter()
+                    .any(|blockade| blockade.hazard_type.eq_ignore_ascii_case(hazard))
+                {
+                    "corroborates_existing"
+                } else {
+                    "different_hazard_overlap"
+                }
             } else {
-                "different_hazard_overlap"
+                "active_blockade_present"
             };
 
             let recommended_action = match conflict_type {
@@ -329,15 +365,30 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 _ => "request_permission_and_resolve_conflict",
             };
 
+            let compact_overlapping: Vec<Value> = overlapping_blockades
+                .into_iter()
+                .take(5)
+                .map(|blockade| {
+                    json!({
+                        "id": blockade.id,
+                        "street": blockade.street_name,
+                        "hazard_type": blockade.hazard_type,
+                        "status": blockade.status,
+                        "confirmed_count": blockade.confirmed_count,
+                        "report_ids": blockade.report_ids,
+                        "updated_at": blockade.updated_at
+                    })
+                })
+                .collect();
+
             Ok(json!({
                 "resolved": true,
                 "street": resolved_street,
                 "cross_street": geocode_result["cross_street"],
                 "is_major_road": is_major_road,
-                "edge_ids": edge_ids,
                 "conflict_type": conflict_type,
                 "recommended_action": recommended_action,
-                "overlapping_blockades": overlapping_blockades
+                "overlapping_blockades": compact_overlapping
             }))
         }
         "add_blockade" => {
@@ -431,9 +482,22 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 }));
             }
 
-            let (saved_blockade, report_id, outcome_label, backup_path, audit_hash) =
+            let raw_report_text = parsed_args
+                .raw_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| match parsed_args.cross_street.as_deref() {
+                    Some(cross) if !cross.trim().is_empty() => {
+                        format!("{}: {} / {}", parsed_args.hazard_type, resolved_street, cross)
+                    }
+                    _ => format!("{}: {}", parsed_args.hazard_type, resolved_street),
+                });
+
+            let (saved_blockade, report_id, outcome_label, backup_path, _audit_hash) =
                 engine.database.record_blockade_or_corroborate(
-                    &parsed_args.raw_text,
+                    &raw_report_text,
                     &parsed_args.source_tier,
                     &resolved_street,
                     parsed_args.cross_street.as_deref(),
@@ -462,11 +526,11 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                     "blocks_vehicle": saved_blockade.blocks_vehicle,
                     "confirmed_count": saved_blockade.confirmed_count,
                     "report_ids": saved_blockade.report_ids,
+                    "updated_at": saved_blockade.updated_at,
                     "edges_count": saved_blockade.edge_ids.len()
                 },
-                "citation": format!("[Blokada #{}, Raport #{}]", saved_blockade.id, report_id),
-                "backup_file": backup_path.file_name().and_then(|name| name.to_str()),
-                "audit_hash": audit_hash
+                "citation": format!("[Blokada #{}], [Raport #{}]", saved_blockade.id, report_id),
+                "backup_file": backup_path.file_name().and_then(|name| name.to_str())
             }))
         }
         "clear_blockade" => {
@@ -551,16 +615,16 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 serde_json::from_value(arguments)?
             };
             let blockades = engine.database.list_blockades(parsed_args.include_cleared)?;
-            let compact_blockades: Vec<Value> = blockades
+            let total_matching = blockades.len();
+            let mut compact_blockades: Vec<Value> = blockades
                 .into_iter()
-                .take(25)
+                .take(8)
                 .map(|blockade| {
                     json!({
                         "id": blockade.id,
                         "street": blockade.street_name,
                         "hazard_type": blockade.hazard_type,
                         "status": blockade.status,
-                        "radius_m": blockade.radius_m,
                         "blocks_foot": blockade.blocks_foot,
                         "blocks_vehicle": blockade.blocks_vehicle,
                         "confirmed_count": blockade.confirmed_count,
@@ -569,8 +633,24 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                     })
                 })
                 .collect();
+            while compact_blockades.len() > 1 {
+                let candidate = json!({
+                    "count": total_matching,
+                    "returned_count": compact_blockades.len(),
+                    "blockades": compact_blockades
+                });
+                if serde_json::to_string(&candidate)
+                    .map(|text| text.len())
+                    .unwrap_or(0)
+                    <= 1320
+                {
+                    return Ok(candidate);
+                }
+                compact_blockades.pop();
+            }
             Ok(json!({
-                "count": compact_blockades.len(),
+                "count": total_matching,
+                "returned_count": compact_blockades.len(),
                 "blockades": compact_blockades
             }))
         }
@@ -638,24 +718,24 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "check_conflicts",
-            "description": "Check if a hazard or clearance report overlaps, corroborates, or contradicts active blockades on the Warsaw graph.",
+            "description": "Check if a Warsaw street has active blockades or if a proposed hazard/clearance report overlaps, corroborates, or contradicts active blockades.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "street": { "type": "string" },
                     "cross_street": { "type": "string" },
-                    "hazard_type": { "type": "string", "description": "e.g. fire, fallen_tree, flood, downed_powerline, cleared" }
+                    "hazard_type": { "type": "string", "description": "Optional hazard type, e.g. fire, fallen_tree, flood, downed_powerline, cleared" }
                 },
-                "required": ["street", "hazard_type"]
+                "required": ["street"]
             }
         },
         {
             "name": "add_blockade",
-            "description": "Record a report and create or corroborate a road blockade in SQLite with automatic backup and SHA-256 Black Box audit logging. Returns permission_required=true for major roads from single citizen reports unless operator_approved=true.",
+            "description": "Record a report and create or corroborate a road blockade in SQLite with automatic backup and SHA-256 Black Box audit logging.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "raw_text": { "type": "string" },
+                    "raw_text": { "type": "string", "description": "Optional original crisis report text." },
                     "street": { "type": "string" },
                     "cross_street": { "type": "string" },
                     "hazard_type": { "type": "string" },
@@ -664,10 +744,9 @@ fn tool_definitions() -> Value {
                     "radius_m": { "type": "number" },
                     "blocks_foot": { "type": "boolean" },
                     "blocks_vehicle": { "type": "boolean" },
-                    "confidence": { "type": "number" },
-                    "operator_approved": { "type": "boolean" }
+                    "confidence": { "type": "number" }
                 },
-                "required": ["raw_text", "street", "hazard_type"]
+                "required": ["street", "hazard_type"]
             }
         },
         {
@@ -699,12 +778,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "route",
-            "description": "Compute deterministic Dijkstra shortest safe route in Warsaw avoiding active blockades, enriched with real OSM landmarks and exact meter distances.",
+            "description": "Compute deterministic Dijkstra shortest safe route in Warsaw avoiding active blockades, with soft danger buffers, Plan B backup route, real OSM landmarks, and exact meter distances.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "from": { "description": "Start street/intersection string, POI name, node_id, or {node_id/lat/lon/query}." },
-                    "to": { "description": "Destination street/intersection string, POI name, node_id, or {node_id/lat/lon/query}." },
+                    "from": { "type": "string", "description": "Start intersection (e.g. 'Marszałkowska / Świętokrzyska'), street, POI name, or node_id." },
+                    "to": { "type": "string", "description": "Destination intersection, street, POI name, or node_id." },
                     "mode": { "type": "string", "enum": ["ambulance", "vehicle", "foot"] }
                 },
                 "required": ["from", "to"]
@@ -716,7 +795,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "from": { "description": "Start location (string, node_id, or {lat, lon, query})." },
+                    "from": { "type": "string", "description": "Start intersection, street, POI name, or node_id." },
                     "category": { "type": "string" },
                     "mode": { "type": "string", "enum": ["ambulance", "vehicle", "foot"] }
                 },

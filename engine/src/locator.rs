@@ -281,7 +281,7 @@ pub fn locate_by_clues(
             0.0
         };
 
-    let candidates_json: Vec<Value> = top_candidates
+    let mut candidates_json: Vec<Value> = top_candidates
         .into_iter()
         .map(|candidate| {
             let snapped_node = warsaw_graph.nearest_node(candidate.latitude, candidate.longitude);
@@ -335,6 +335,21 @@ pub fn locate_by_clues(
         })
         .collect();
 
+    while candidates_json.len() > 1 {
+        let candidate_response = json!({
+            "found": true,
+            "radius_m": search_radius_meters,
+            "candidates": candidates_json
+        });
+        let utf8_byte_len = serde_json::to_string(&candidate_response)
+            .map(|text| text.len())
+            .unwrap_or(0);
+        if utf8_byte_len <= 1150 {
+            return Ok(candidate_response);
+        }
+        candidates_json.pop();
+    }
+
     Ok(json!({
         "found": true,
         "radius_m": search_radius_meters,
@@ -346,29 +361,47 @@ fn run_fast_ocr(data_directory: &Path, image_path: &Path) -> Result<String> {
     let tessdata_directory = data_directory.join("tessdata");
     let has_polish_tessdata = tessdata_directory.join("pol.traineddata").exists();
 
-    let mut tesseract_command = Command::new("tesseract");
-    tesseract_command.arg(image_path).arg("stdout");
-    if has_polish_tessdata {
-        tesseract_command
-            .arg("--tessdata-dir")
-            .arg(&tessdata_directory)
-            .arg("-l")
-            .arg("pol+eng");
-    } else {
-        tesseract_command.arg("-l").arg("eng");
-    }
-    tesseract_command.arg("--psm").arg("11");
+    let tesseract_candidates = ["tesseract", "/usr/bin/tesseract", "/usr/local/bin/tesseract"];
+    let mut last_spawn_error: Option<std::io::Error> = None;
 
-    let command_output = tesseract_command
-        .output()
-        .context("failed to execute tesseract binary")?;
-    if !command_output.status.success() {
-        let stderr_text = String::from_utf8_lossy(&command_output.stderr);
-        anyhow::bail!("tesseract exited with error: {}", stderr_text.trim());
+    for binary_path in tesseract_candidates {
+        let mut tesseract_command = Command::new(binary_path);
+        tesseract_command.arg(image_path).arg("stdout");
+        if has_polish_tessdata {
+            tesseract_command
+                .arg("--tessdata-dir")
+                .arg(&tessdata_directory)
+                .arg("-l")
+                .arg("pol+eng");
+        } else {
+            tesseract_command.arg("-l").arg("eng");
+        }
+        tesseract_command.arg("--psm").arg("11");
+
+        match tesseract_command.output() {
+            Ok(command_output) => {
+                if !command_output.status.success() {
+                    let stderr_text = String::from_utf8_lossy(&command_output.stderr);
+                    anyhow::bail!("tesseract exited with error: {}", stderr_text.trim());
+                }
+                return Ok(String::from_utf8_lossy(&command_output.stdout)
+                    .trim()
+                    .to_string());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_spawn_error = Some(error);
+                continue;
+            }
+            Err(error) => {
+                return Err(error).context("failed to execute tesseract binary");
+            }
+        }
     }
-    Ok(String::from_utf8_lossy(&command_output.stdout)
-        .trim()
-        .to_string())
+
+    Err(last_spawn_error.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "tesseract binary not found")
+    }))
+    .context("failed to execute tesseract binary")
 }
 
 fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<String>) {

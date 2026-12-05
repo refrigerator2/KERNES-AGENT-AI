@@ -14,8 +14,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -262,7 +264,12 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                 result = response["result"]
                 self.assertFalse(result.get("isError"), f"{tool_name} failed: {result}")
                 raw_text = result["content"][0]["text"]
-                self.assertLess(len(raw_text), 1550, f"{tool_name} output too large: {len(raw_text)} chars")
+                utf8_bytes = len(raw_text.encode("utf-8"))
+                self.assertLessEqual(
+                    utf8_bytes,
+                    1350,
+                    f"{tool_name} UTF-8 output exceeded 1350-byte budget ({utf8_bytes} bytes): {raw_text}",
+                )
                 self.assertLess(elapsed_ms, 50.0, f"{tool_name} too slow: {elapsed_ms:.2f} ms")
                 return json.loads(raw_text), len(raw_text), elapsed_ms
 
@@ -631,6 +638,202 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                 for pipe in (process.stdin, process.stdout, process.stderr):
                     if pipe is not None and not pipe.closed:
                         pipe.close()
+
+
+class _LoopbackOllamaHandler(BaseHTTPRequestHandler):
+    def log_message(self, _format: str, *_args: object) -> None:
+        pass
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path != "/api/chat":
+            self.send_error(404)
+            return
+        content_length = int(self.headers["Content-Length"])
+        payload = json.loads(self.rfile.read(content_length))
+        self.server.requests.append(payload)  # type: ignore[attr-defined]
+        messages = payload["messages"]
+        latest = messages[-1]
+
+        def make_call(tool_name: str, **kwargs: object) -> dict:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": tool_name, "arguments": kwargs}}],
+            }
+
+        if latest["role"] == "user":
+            if "Zgłoś pożar" in latest["content"]:
+                reply = make_call("check_conflicts", street="Marszałkowska")
+            elif "Wyznacz objazd" in latest["content"]:
+                reply = make_call(
+                    "route",
+                    **{
+                        "from": "Królewska / Marszałkowska",
+                        "to": "Aleje Jerozolimskie / Marszałkowska",
+                        "mode": "ambulance",
+                    },
+                )
+            else:
+                reply = make_call("list_blockades")
+        else:
+            last_tool = latest["tool_name"]
+            tool_data = json.loads(latest["content"])
+            if last_tool == "check_conflicts":
+                reply = make_call(
+                    "add_blockade",
+                    street="Marszałkowska",
+                    cross_street="Świętokrzyska",
+                    hazard_type="fire",
+                )
+            elif last_tool == "add_blockade":
+                reply = {
+                    "role": "assistant",
+                    "content": f"Zapisano {tool_data['citation']} status={tool_data['blockade']['status']}.",
+                }
+            elif last_tool == "route":
+                avoided_citation = tool_data["avoided_blockades"][0]["citation"]
+                plan_b = tool_data["backup_route"]["summary_pl"]
+                reply = {
+                    "role": "assistant",
+                    "content": f"{tool_data['instructions_md']}\nOmijamy {avoided_citation}.\n{plan_b}",
+                }
+            elif last_tool == "list_blockades":
+                reply = make_call("verify_blackbox")
+            else:
+                reply = {
+                    "role": "assistant",
+                    "content": f"BlackBox valid={tool_data['valid']} entries={tool_data['total_entries']}.",
+                }
+
+        encoded = json.dumps({"model": payload["model"], "done": True, "message": reply}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+
+class TestJointAcpAgentWithRealRustEngine(unittest.TestCase):
+    def test_misha_acp_agent_with_real_rust_crisis_engine(self) -> None:
+        agent_python = REPO_ROOT / "agent" / ".venv" / "bin" / "python"
+        if not agent_python.exists():
+            self.skipTest("agent/.venv not installed")
+        if not ENGINE_BINARY.exists() or not (DATA_DIR / "crisis.db").exists():
+            self.skipTest("Rust engine or Warsaw data missing")
+
+        with tempfile.TemporaryDirectory(prefix="nk_joint_acp_") as temp_dir_str:
+            temp_dir = Path(temp_dir_str)
+            temp_db = temp_dir / "crisis.db"
+            shutil.copy2(DATA_DIR / "crisis.db", temp_db)
+
+            ollama_stub = ThreadingHTTPServer(("127.0.0.1", 0), _LoopbackOllamaHandler)
+            ollama_stub.requests = []  # type: ignore[attr-defined]
+            server_thread = threading.Thread(
+                target=ollama_stub.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
+            server_thread.start()
+
+            agent_env = os.environ.copy()
+            agent_env["OLLAMA_HOST"] = f"http://127.0.0.1:{ollama_stub.server_port}"
+            agent_env["OLLAMA_MODEL"] = "qwen2.5:7b"
+            agent_env["CRISIS_ENGINE_PATH"] = str(ENGINE_BINARY)
+            agent_env["CRISIS_DB_PATH"] = str(temp_db)
+            agent_env["CRISIS_GRAPH_PATH"] = str(DATA_DIR / "warsaw_graph.json")
+
+            acp_proc = subprocess.Popen(
+                [str(agent_python), str(REPO_ROOT / "agent" / "acp_agent.py")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(temp_dir),
+                env=agent_env,
+            )
+            assert acp_proc.stdin is not None and acp_proc.stdout is not None
+
+            def send_acp(frame: dict) -> None:
+                acp_proc.stdin.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
+                acp_proc.stdin.flush()
+
+            def read_acp() -> dict:
+                line = acp_proc.stdout.readline()
+                self.assertTrue(line, "ACP stdout closed unexpectedly")
+                return json.loads(line)
+
+            def run_acp_prompt(request_id: int, session_id: str, text: str, approve: bool = False) -> str:
+                send_acp(
+                    {
+                        "id": request_id,
+                        "method": "session/prompt",
+                        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]},
+                    }
+                )
+                chunks: list[str] = []
+                while True:
+                    frame = read_acp()
+                    if frame.get("method") == "session/update":
+                        update = frame["params"]["update"]
+                        if update["sessionUpdate"] == "agent_message_chunk":
+                            chunks.append(update["content"]["text"])
+                    elif frame.get("method") == "session/request_permission":
+                        self.assertTrue(approve, f"Unexpected permission prompt: {frame}")
+                        allow_opt = next(
+                            opt for opt in frame["params"]["options"] if opt["kind"] == "allow_once"
+                        )
+                        send_acp(
+                            {
+                                "id": frame["id"],
+                                "result": {
+                                    "outcome": {
+                                        "outcome": "selected",
+                                        "optionId": allow_opt["optionId"],
+                                    }
+                                },
+                            }
+                        )
+                    else:
+                        self.assertEqual(frame.get("id"), request_id)
+                        self.assertEqual(frame["result"]["stopReason"], "end_turn")
+                        return "".join(chunks)
+
+            try:
+                send_acp({"id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+                init_frame = read_acp()
+                self.assertEqual(init_frame["result"]["protocolVersion"], 1)
+
+                send_acp({"id": 2, "method": "session/new", "params": {"cwd": str(REPO_ROOT), "mcpServers": []}})
+                session_id = read_acp()["result"]["sessionId"]
+
+                # Turn 1: check_conflicts(street) -> ACP Approve -> add_blockade(street, cross_street, hazard_type)
+                ans1 = run_acp_prompt(3, session_id, "Zgłoś pożar na Marszałkowskiej.", approve=True)
+                self.assertIn("[Blokada #1]", ans1)
+                self.assertIn("[Raport #1]", ans1)
+                self.assertIn("status=confirmed", ans1)
+
+                # Turn 2: detour route with landmarks + Plan B (must NOT hit 1500-byte truncation!)
+                ans2 = run_acp_prompt(4, session_id, "Wyznacz objazd dla karetki.")
+                self.assertNotIn("Tool output exceeded", ans2)
+                self.assertIn("[Blokada #1]", ans2)
+                self.assertIn("[Raport #1]", ans2)
+                self.assertIn("[OSM POI #", ans2)
+                self.assertIn("Plan B", ans2)
+
+                # Turn 3: list_blockades + verify_blackbox allowed through ALLOWED_TOOLS
+                ans3 = run_acp_prompt(5, session_id, "Sprawdź listę blokad i czarną skrzynkę.")
+                self.assertIn("BlackBox valid=True", ans3)
+
+                acp_proc.stdin.close()
+                self.assertEqual(acp_proc.wait(timeout=10), 0)
+            finally:
+                if acp_proc.poll() is None:
+                    acp_proc.kill()
+                    acp_proc.wait(timeout=5)
+                for pipe in (acp_proc.stdin, acp_proc.stdout, acp_proc.stderr):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+                ollama_stub.shutdown()
+                ollama_stub.server_close()
+                server_thread.join(timeout=5)
 
 
 if __name__ == "__main__":

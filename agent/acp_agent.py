@@ -36,6 +36,7 @@ WRITE_TOOLS = {"add_blockade", "clear_blockade", "resolve_conflict"}
 ALLOWED_TOOLS = WRITE_TOOLS | {
     "geocode", "locate_by_clues", "analyze_photo", "check_conflicts",
     "route", "find_nearest", "enrich_route_with_landmarks",
+    "list_blockades", "verify_blackbox",
 }
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 4

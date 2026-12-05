@@ -596,6 +596,8 @@ impl WarsawGraph {
             })
             .collect();
 
+        let capped_edge_ids: Vec<&String> = nearby_edge_ids.iter().take(6).collect();
+
         Ok(json!({
             "found": true,
             "ambiguous": false,
@@ -607,7 +609,7 @@ impl WarsawGraph {
             "lat": (resolved_node.lat * 1_000_000.0).round() / 1_000_000.0,
             "lon": (resolved_node.lon * 1_000_000.0).round() / 1_000_000.0,
             "is_major_road": best_street.is_major,
-            "edge_ids": nearby_edge_ids,
+            "edge_ids": capped_edge_ids,
             "nearby_landmarks": nearby_landmarks
         }))
     }
@@ -1141,6 +1143,7 @@ impl WarsawGraph {
         goal_point: &ResolvedPoint,
         travel_mode: &str,
         params_json: &str,
+        max_utf8_bytes: usize,
     ) -> Result<Value> {
         let active_blockades = database.list_blockades(false)?;
         let blocked_edge_to_blockade_id =
@@ -1322,12 +1325,26 @@ impl WarsawGraph {
         let avoided_blockade_details: Vec<Value> = active_blockades
             .iter()
             .filter(|blockade| avoided_blockade_ids.contains(&blockade.id))
+            .take(4)
             .map(|blockade| {
+                let report_tags: Vec<String> = blockade
+                    .report_ids
+                    .iter()
+                    .take(3)
+                    .map(|report_id| format!("[Raport #{report_id}]"))
+                    .collect();
+                let citation_label = if report_tags.is_empty() {
+                    format!("[Blokada #{}]", blockade.id)
+                } else {
+                    format!("[Blokada #{}], {}", blockade.id, report_tags.join(", "))
+                };
                 json!({
                     "blockade_id": blockade.id,
                     "street": blockade.street_name,
                     "hazard_type": blockade.hazard_type,
-                    "citation": format!("[Blokada #{}, Raport {:?}]", blockade.id, blockade.report_ids)
+                    "status": blockade.status,
+                    "updated_at": blockade.updated_at,
+                    "citation": citation_label
                 })
             })
             .collect();
@@ -1342,7 +1359,7 @@ impl WarsawGraph {
             total_distance_meters,
             avoided_blockade_ids
         );
-        let (route_id, audit_hash) = database.save_route_history(
+        let (route_id, _audit_hash) = database.save_route_history(
             &start_point.label,
             &goal_point.label,
             travel_mode,
@@ -1352,19 +1369,6 @@ impl WarsawGraph {
             params_json,
             &audit_summary,
         )?;
-
-        let compact_instructions_markdown = if instruction_lines.len() > 7 {
-            let mut shortened_lines = Vec::with_capacity(8);
-            shortened_lines.extend(instruction_lines[..5].iter().cloned());
-            shortened_lines.push(format!(
-                "... (+{} odcinków pośrednich, pełna trasa #{route_id})",
-                instruction_lines.len() - 7
-            ));
-            shortened_lines.extend(instruction_lines[instruction_lines.len() - 2..].iter().cloned());
-            shortened_lines.join("\n")
-        } else {
-            full_instructions_markdown
-        };
 
         let backup_route = self.compute_disjoint_backup_route(
             start_point.node_idx,
@@ -1376,28 +1380,87 @@ impl WarsawGraph {
             &traversed_segments,
         );
 
+        let build_endpoint_json = |point: &ResolvedPoint| -> Value {
+            if let Some(ref citation) = point.citation {
+                json!({
+                    "label": point.label,
+                    "node_id": point.node_id,
+                    "citation": citation
+                })
+            } else {
+                json!({
+                    "label": point.label,
+                    "node_id": point.node_id
+                })
+            }
+        };
+
+        let from_json = build_endpoint_json(start_point);
+        let to_json = build_endpoint_json(goal_point);
+
+        let format_shortened_instructions = |head_limit: usize, tail_limit: usize| -> String {
+            if instruction_lines.len() <= head_limit + tail_limit {
+                return full_instructions_markdown.clone();
+            }
+            let omitted_count = instruction_lines.len() - (head_limit + tail_limit);
+            let mut shortened_lines = Vec::with_capacity(head_limit + tail_limit + 1);
+            shortened_lines.extend(instruction_lines[..head_limit].iter().cloned());
+            shortened_lines.push(format!(
+                "... (+{omitted_count} etapów, pełna trasa #{route_id})"
+            ));
+            if tail_limit > 0 {
+                shortened_lines.extend(
+                    instruction_lines[instruction_lines.len() - tail_limit..]
+                        .iter()
+                        .cloned(),
+                );
+            }
+            shortened_lines.join("\n")
+        };
+
+        for (head_limit, tail_limit, include_backup) in [
+            (5usize, 2usize, true),
+            (4, 2, true),
+            (3, 1, true),
+            (2, 1, true),
+            (2, 1, false),
+        ] {
+            let candidate_instructions = format_shortened_instructions(head_limit, tail_limit);
+            let candidate_payload = json!({
+                "found": true,
+                "route_id": route_id,
+                "mode": travel_mode,
+                "from": from_json,
+                "to": to_json,
+                "total_distance_m": total_distance_meters.round(),
+                "estimated_minutes": estimated_minutes,
+                "soft_danger_buffer_active": soft_buffer_zones_active,
+                "avoided_blockades": avoided_blockade_details,
+                "steps_count": street_legs.len(),
+                "instructions_md": candidate_instructions,
+                "backup_route": if include_backup { backup_route.clone() } else { None }
+            });
+            let utf8_byte_len = serde_json::to_string(&candidate_payload)
+                .map(|serialized| serialized.len())
+                .unwrap_or(0);
+            if utf8_byte_len <= max_utf8_bytes {
+                return Ok(candidate_payload);
+            }
+        }
+
         Ok(json!({
             "found": true,
             "route_id": route_id,
             "mode": travel_mode,
-            "from": {
-                "label": start_point.label,
-                "node_id": start_point.node_id,
-                "citation": start_point.citation
-            },
-            "to": {
-                "label": goal_point.label,
-                "node_id": goal_point.node_id,
-                "citation": goal_point.citation
-            },
+            "from": from_json,
+            "to": to_json,
             "total_distance_m": total_distance_meters.round(),
             "estimated_minutes": estimated_minutes,
             "soft_danger_buffer_active": soft_buffer_zones_active,
             "avoided_blockades": avoided_blockade_details,
             "steps_count": street_legs.len(),
-            "instructions_md": compact_instructions_markdown,
-            "backup_route": backup_route,
-            "audit_hash": audit_hash
+            "instructions_md": instruction_lines.first().cloned().unwrap_or_default(),
+            "backup_route": Value::Null
         }))
     }
 
@@ -1415,6 +1478,7 @@ impl WarsawGraph {
             &goal_point,
             &route_request.mode,
             params_json,
+            1320,
         )
     }
 
@@ -1504,6 +1568,7 @@ impl WarsawGraph {
             &winning_target_point,
             &nearest_request.mode,
             params_json,
+            1120,
         )?;
         if let Some(response_object) = route_response.as_object_mut() {
             response_object.insert("nearest_category".to_string(), json!(canonical_category));
@@ -1511,7 +1576,6 @@ impl WarsawGraph {
                 "target_poi".to_string(),
                 json!({
                     "poi_id": winning_poi.id,
-                    "osm_id": winning_poi.osm_id,
                     "name": winning_poi.name,
                     "street": winning_poi.street,
                     "citation": format!("[OSM POI #{}: {}]", winning_poi.id, winning_poi.name)
