@@ -1,0 +1,18 @@
+{
+  "agent_servers": {
+    "Nawigator Kryzysowy": {
+      "command": "/abs/path/to/KERNES-AGENT-AI/agent/.venv/bin/python",
+      "args": [
+        "/abs/path/to/KERNES-AGENT-AI/agent/acp_agent.py"
+      ],
+      "env": {
+        "OLLAMA_HOST": "http://127.0.0.1:11434",
+        "OLLAMA_MODEL": "qwen2.5:7b",
+        "CRISIS_ENGINE_PATH": "/abs/path/to/KERNES-AGENT-AI/engine/target/release/crisis-engine",
+        "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db"
+      },
+      "use_idea_mcp": false,
+      "use_custom_mcp": false
+    }
+  }
+}
