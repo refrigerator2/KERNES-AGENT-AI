@@ -1,0 +1,90 @@
+[
+  {
+    "id": 1,
+    "raw_text": "UWAGA! Na Marszałkowskiej przy Świętokrzyskiej runęło wielkie drzewo na jezdnię, karetka nie przejedzie, pieszo da się przejść bokiem.",
+    "source_tier": "citizen",
+    "street_norm": "Marszałkowska",
+    "cross_street_norm": "Świętokrzyska",
+    "hazard_type": "fallen_tree",
+    "severity": "vehicle_blocked",
+    "confidence": 0.65,
+    "notes": "Major arterial road reported by single citizen -> should trigger ACP session/request_permission."
+  },
+  {
+    "id": 2,
+    "raw_text": "Patrol Straży Miejskiej potwierdza: na Marszałkowskiej przy Świętokrzyskiej zwalony konar blokuje oba pasy ruchu w stronę Centrum.",
+    "source_tier": "responder",
+    "street_norm": "Marszałkowska",
+    "cross_street_norm": "Świętokrzyska",
+    "hazard_type": "fallen_tree",
+    "severity": "vehicle_blocked",
+    "confidence": 0.95,
+    "notes": "Corroborates report #1 from official responder -> raises trust & confirms blockade."
+  },
+  {
+    "id": 3,
+    "raw_text": "PILNE! Na Nowym Świecie przy Świętokrzyskiej pali się stacja transformatorowa, gęsty dym, straż zamyka okolicę w promieniu 100 m!",
+    "source_tier": "responder",
+    "street_norm": "Nowy Świat",
+    "cross_street_norm": "Świętokrzyska",
+    "hazard_type": "fire",
+    "severity": "blocked_all",
+    "confidence": 0.98,
+    "notes": "Fire blocks both vehicles and pedestrians within 100 m safety radius."
+  },
+  {
+    "id": 4,
+    "raw_text": "W Alejach Jerozolimskich przy Emilii Plater pod wiaduktem stoi woda po kolana, samochody utknęły.",
+    "source_tier": "citizen",
+    "street_norm": "Aleje Jerozolimskie",
+    "cross_street_norm": "Emilii Plater",
+    "hazard_type": "flood",
+    "severity": "vehicle_blocked",
+    "confidence": 0.70,
+    "notes": "Tests Polish declension 'w Alejach Jerozolimskich' + 'Emilii Plater'."
+  },
+  {
+    "id": 5,
+    "raw_text": "Zgłoszenie od kierowcy: na Tamce przy Kruczkowskiego zalany przejazd, nie ma przejazdu autem.",
+    "source_tier": "citizen",
+    "street_norm": "Tamka",
+    "cross_street_norm": "Ludwika Kruczkowskiego",
+    "hazard_type": "flood",
+    "severity": "vehicle_blocked",
+    "confidence": 0.60,
+    "notes": "Tests declension 'na Tamce' and 'Kruczkowskiego'."
+  },
+  {
+    "id": 6,
+    "raw_text": "Nie mogę tędy przejść! Na Mokotowskiej przy Pięknej zerwane kable pod napięciem leżą na chodniku i jezdni.",
+    "source_tier": "citizen",
+    "street_norm": "Mokotowska",
+    "cross_street_norm": "Piękna",
+    "hazard_type": "downed_powerline",
+    "severity": "blocked_all",
+    "confidence": 0.85,
+    "notes": "Dynamic re-routing hazard: blocks both foot and vehicle traffic."
+  },
+  {
+    "id": 7,
+    "raw_text": "Kierowca autobusu melduje: w Alejach Jerozolimskich przy Emilii Plater strażacy wypompowali już wodę, droga przejezdna!",
+    "source_tier": "responder",
+    "street_norm": "Aleje Jerozolimskie",
+    "cross_street_norm": "Emilii Plater",
+    "hazard_type": "cleared",
+    "severity": "passable",
+    "confidence": 0.90,
+    "notes": "Contradicts active flood blockade from report #4 -> should trigger conflict status for operator resolution."
+  },
+  {
+    "id": 8,
+    "raw_text": "Zgubiony pieszy bez GPS: stoję przy jakimś kościele i aptece, obok jest przystanek tramwajowy i Żabka, widać znak Święto...",
+    "source_tier": "citizen",
+    "street_norm": "Świętokrzyska",
+    "cross_street_norm": null,
+    "hazard_type": "lost_user_clues",
+    "severity": "info",
+    "confidence": 0.50,
+    "notes": "Lost user localization query for locate_by_clues."
+  }
+]

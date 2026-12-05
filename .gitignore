@@ -1,0 +1,22 @@
+# Rust build artifacts
+engine/target/
+**/*.rs.bk
+
+# Generated offline Warsaw map & SQLite runtime artifacts
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/warsaw_graph.json
+data/warsaw_roads.geojson
+data/tessdata/
+data/backups/*
+!data/backups/.gitkeep
+data/agent.log
+
+# Python / IDE / OS
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.idea/

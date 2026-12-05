@@ -1,0 +1,21 @@
+[package]
+name = "crisis-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Nawigator Kryzysowy offline Rust geo/routing, OCR/VLM, and Black Box MCP engine"
+
+[[bin]]
+name = "crisis-engine"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+petgraph = "0.6"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+strsim = "0.11"
+ureq = { version = "2.10", default-features = false, features = ["json"] }

@@ -84,12 +84,37 @@ JetBrains IDE (Air) ── stdio / ACP ──> agent/acp_agent.py (Python + Olla
       "env": {
         "OLLAMA_HOST": "http://127.0.0.1:11434",
         "OLLAMA_MODEL": "qwen2.5:7b",
-        "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db"
+        "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db",
+        "WARSAW_GRAPH_PATH": "/abs/path/to/KERNES-AGENT-AI/data/warsaw_graph.json"
       }
     }
   }
 }
 ```
+
+### Rust MCP Engine (`engine/target/release/crisis-engine`)
+Built by **Tsimur**. Loads `data/warsaw_graph.json` once into `petgraph` memory (~25 ms startup) and speaks **MCP JSON-RPC 2.0 over `stdio`** (zero debug output on `stdout`; diagnostics on `stderr`).
+
+* **Spawn as MCP `stdio` server (for Misha's `agent/acp_agent.py`):**
+  ```json
+  {
+    "mcpServers": {
+      "crisis-engine": {
+        "command": "/abs/path/to/KERNES-AGENT-AI/engine/target/release/crisis-engine",
+        "args": ["mcp"],
+        "env": {
+          "CRISIS_DATA_DIR": "/abs/path/to/KERNES-AGENT-AI/data",
+          "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db",
+          "WARSAW_GRAPH_PATH": "/abs/path/to/KERNES-AGENT-AI/data/warsaw_graph.json",
+          "OLLAMA_HOST": "http://127.0.0.1:11434",
+          "OLLAMA_VLM_MODEL": "qwen2.5vl:3b"
+        }
+      }
+    }
+  }
+  ```
+* **CLI smoke helpers:** `crisis-engine list-tools`, `crisis-engine call <tool> '<json>'`, `crisis-engine verify-blackbox`.
+* **Exposed MCP Tools:** `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `add_blockade`, `clear_blockade`, `resolve_conflict`, `route`, `find_nearest`, `list_blockades`, `verify_blackbox`.
 
 ---
 
@@ -143,8 +168,9 @@ KERNES-AGENT-AI/
 ├── engine/                    # Tsimur: Rust MCP server (petgraph, rusqlite, Black Box)
 │   ├── Cargo.toml
 │   └── src/
-│       ├── main.rs            # MCP stdio / JSON-RPC entrypoint (loads graph once)
+│       ├── main.rs            # MCP stdio / CLI entrypoint (loads graph once)
 │       ├── db.rs              # Shared SQLite WAL + schema + SHA-256 Black Box
+│       ├── polish.rs          # Polish declension folding + geo/bearing math
 │       ├── locator.rs         # FTS5 + R-Tree spatial triangulation + photo OCR/VLM
 │       └── router.rs          # In-memory Warsaw petgraph Dijkstra + landmarks
 ├── dashboard/                 # Andrii: Go offline tactical map & Black Box UI
