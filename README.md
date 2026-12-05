@@ -16,15 +16,17 @@ During a blackout or cyberattack, Google Maps, cell networks, and cloud AI vanis
    * A lost user describes nearby surroundings (*"widzę kościół, Żabkę i przystanek tramwajowy"*) **or** uploads a photo of a street sign / storefront / landmark.
    * **Fast OCR (`rapidocr-onnxruntime`)** runs first (~200 ms, 0 VRAM); a lightweight local VLM (`qwen2.5vl:3b` / `gemma3:4b`) runs only as fallback if no text is detected.
    * A deterministic spatial triangulation tool queries the offline Warsaw **SQLite FTS5 + R-Tree** POI database to find intersections where those landmarks co-occur within ~120 m, then asks 1 short confirmation question.
-2. **Dynamic Hazard Reporting & Persistent Blockades**
+2. **Dynamic Hazard Reporting, Persistent Blockades & Soft Danger Buffers**
    * Users or dispatchers report hazards naturally (*"Nie mogę tu przejść, na Świętokrzyskiej przy Nowym Świecie jest pożar!"*).
-   * The agent normalizes Polish street declensions (*Marszałkowskiej → Marszałkowska*), checks for duplicates/conflicts, applies hazard-aware radius rules (e.g., fires block nearby edges for all mobility types; fallen trees block ambulances but may allow pedestrians), and saves blockades to SQLite so **no future route proposes that blocked road again**.
+   * The agent normalizes Polish street declensions (*Marszałkowskiej → Marszałkowska*), checks for duplicates/conflicts, applies hazard-aware radius rules (e.g., fires hard-block roads within `100 m` for all mobility types; fallen trees block ambulances within `35 m` while allowing pedestrians), and saves blockades to SQLite so **no future route proposes that blocked road again**.
+   * **Soft Danger Buffer (`1×..2×` hazard radius):** Around area hazards (`fire`, `gas_leak`, `explosion`, `downed_powerline`, `chemical`), non-blocked streets inside the outer `1×..2× radius_m` zone (e.g., `100–200 m` around a fire) receive a **`2.5×` risk cost penalty**, automatically steering routes away from smoke and crowds when a safer corridor exists without cutting off neighborhoods that have no other exit.
    * Closing a major arterial road on a single unverified report pauses for human confirmation via **ACP `session/request_permission`**.
-3. **GPS-Free Landmark Turn-by-Turn Routing**
+3. **GPS-Free Landmark Turn-by-Turn Routing + Disjoint Backup Route (*Plan B*)**
    * Deterministic **Dijkstra** on the offline Warsaw road graph guarantees valid, real-world routes (the LLM **cannot** hallucinate roads).
    * Every turn is enriched with **real nearby OpenStreetMap landmarks** (tram/metro stops, pharmacies, churches, parks, shops) and exact meter distances:
-     > *"Idź prosto 310 m ul. Świętokrzyską → skręć w LEWO tuż za **Przystankiem Metro Świętokrzyska** (po prawej **Apteka**)."*
-   * Also supports **`find_nearest(category)`** (e.g., nearest reachable hospital, shelter, or pharmacy around active blockades).
+     > *"Idź prosto 310 m ul. Świętokrzyską → skręć w LEWO (po prawej: [OSM POI #249: Aptekarz Warszawski])."*
+   * **Disjoint Backup Route (*Plan B*):** Every `route` and `find_nearest` call runs a secondary Dijkstra pass penalizing primary edges by `3.0×` to compute a distinct fallback corridor (`backup_route`) in case a fire or flood spreads mid-journey (`null` if only a single corridor/bridge exists).
+   * Also supports **`find_nearest(category)`** (closest truly reachable hospital, shelter, pharmacy, or police station around active blockades).
 4. **Black Box Audit Trail, Auto-Backups & Live Offline Map**
    * Every tool call, blockade, and operator approval is recorded in a **SHA-256 hash-chained `audit_log`** (tamper-evident Black Box) with automatic SQLite snapshots before critical writes.
    * A **100% offline live dashboard** (zero external map tiles/CDNs) renders the Warsaw road network from local GeoJSON, highlighting blocked roads in **red**, unverified rumors in **yellow**, and the active detour route in **green** — mobile-friendly over a local Wi-Fi hotspot.
@@ -115,6 +117,12 @@ Built by **Tsimur**. Loads `data/warsaw_graph.json` once into `petgraph` memory 
   ```
 * **CLI smoke helpers:** `crisis-engine list-tools`, `crisis-engine call <tool> '<json>'`, `crisis-engine verify-blackbox`.
 * **Exposed MCP Tools:** `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `add_blockade`, `clear_blockade`, `resolve_conflict`, `route`, `find_nearest`, `list_blockades`, `verify_blackbox`.
+* **Route Enrichment Fields:** Both `route` and `find_nearest` return `avoided_blockades` (exact `[Blokada #id, Raport #ids]` citations), `soft_danger_buffer_active` (`bool`), `instructions_md` (with `[OSM POI #id: name]` citations), and `backup_route` (*Plan B* disjoint corridor summary), while storing full polyline coordinates in `routes_history` for the dashboard.
+* **Run Engine & Data Builder Test Suites:**
+  ```bash
+  cargo test --manifest-path engine/Cargo.toml
+  python3 -m unittest -v scripts/test_warsaw_engine.py
+  ```
 
 ---
 
@@ -177,7 +185,8 @@ KERNES-AGENT-AI/
 │   ├── main.go
 │   └── static/                # 100% local HTML/JS/CSS (NO external CDNs)
 ├── scripts/
-│   └── build_warsaw_data.py   # One-time OSM download for Warsaw
+│   ├── build_warsaw_data.py   # One-time OSM download & SQLite WAL builder for Warsaw
+│   └── test_warsaw_engine.py  # Unit & end-to-end MCP stdio reliability test suite
 └── data/                      # Git-ignored large artifacts + demo fixtures
     ├── demo_reports.json
     └── backups/
