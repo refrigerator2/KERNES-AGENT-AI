@@ -23,7 +23,7 @@ The agent connects JetBrains Air to Ollama and a local Rust MCP process. It disc
 | `CRISIS_ENGINE_ARGS` | Optional JSON-encoded array of strings for the engine command. Defaults to `[]`. |
 | `CRISIS_DB_PATH`, `CRISIS_GRAPH_PATH` | Optional overrides passed through to the engine. Its working directory is the repository root. |
 
-The engine must expose MCP over stdio. The agent accepts only the project tools `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `route`, `find_nearest`, `enrich_route_with_landmarks`, `add_blockade`, `clear_blockade` and `resolve_conflict`. MCP results should be compact and carry the exact IDs needed for citations. For photo localization, send one inline ACP image (PNG, JPEG or WebP, up to 10 MiB). The agent provides the attached image's temporary local path as `image_path`.
+The engine must expose MCP over stdio. The agent accepts only the project tools `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `route`, `find_nearest`, `enrich_route_with_landmarks`, `list_blockades`, `verify_blackbox`, `add_blockade`, `clear_blockade` and `resolve_conflict`. MCP results should be compact and carry the exact IDs needed for citations. For photo localization, send one inline ACP image (PNG, JPEG or WebP, up to 10 MiB). The agent provides the attached image's temporary local path as `image_path`.
 
 The agent requires one-time ACP permission for every add, clear or conflict resolution. A rejection or cancelled permission leaves the call unexecuted. Once an approved request has reached the engine, consult the engine's state or audit log if its result is lost before retrying.
 
