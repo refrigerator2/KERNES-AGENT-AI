@@ -812,6 +812,85 @@ impl WarsawGraph {
         blocked_edge_to_blockade_id
     }
 
+    fn is_area_hazard_with_soft_buffer(hazard_type: &str, radius_meters: f64) -> bool {
+        let normalized = hazard_type.to_ascii_lowercase();
+        radius_meters >= 50.0
+            || matches!(
+                normalized.as_str(),
+                "fire"
+                    | "pozar"
+                    | "gas_leak"
+                    | "explosion"
+                    | "downed_powerline"
+                    | "powerline"
+                    | "chemical"
+            )
+    }
+
+    fn build_soft_danger_multipliers(
+        &self,
+        active_blockades: &[BlockadeRecord],
+        blocked_edge_to_blockade_id: &HashMap<String, i64>,
+    ) -> HashMap<String, f64> {
+        const SOFT_BUFFER_RISK_MULTIPLIER: f64 = 2.5;
+        let mut edge_risk_multipliers: HashMap<String, f64> = HashMap::new();
+
+        for blockade in active_blockades {
+            if blockade.status == "cleared"
+                || !Self::is_area_hazard_with_soft_buffer(&blockade.hazard_type, blockade.radius_m)
+            {
+                continue;
+            }
+
+            let mut sum_latitude = 0.0;
+            let mut sum_longitude = 0.0;
+            let mut matched_edges_count = 0usize;
+            for edge_id in &blockade.edge_ids {
+                if let Some(edge_metadata) = self.edge_meta.get(edge_id) {
+                    sum_latitude += edge_metadata.mid_lat;
+                    sum_longitude += edge_metadata.mid_lon;
+                    matched_edges_count += 1;
+                }
+            }
+            if matched_edges_count == 0 {
+                continue;
+            }
+
+            let center_latitude = sum_latitude / (matched_edges_count as f64);
+            let center_longitude = sum_longitude / (matched_edges_count as f64);
+            let outer_buffer_meters = (blockade.radius_m * 2.0).max(120.0);
+            let latitude_delta = outer_buffer_meters / 111_320.0;
+            let longitude_delta = outer_buffer_meters / 68_150.0;
+
+            for edge_metadata in self.edge_meta.values() {
+                if blocked_edge_to_blockade_id.contains_key(&edge_metadata.edge_id) {
+                    continue;
+                }
+                if (edge_metadata.mid_lat - center_latitude).abs() > latitude_delta
+                    || (edge_metadata.mid_lon - center_longitude).abs() > longitude_delta
+                {
+                    continue;
+                }
+                let distance_meters = haversine_m(
+                    center_latitude,
+                    center_longitude,
+                    edge_metadata.mid_lat,
+                    edge_metadata.mid_lon,
+                );
+                if distance_meters <= outer_buffer_meters {
+                    let current_multiplier = edge_risk_multipliers
+                        .entry(edge_metadata.edge_id.clone())
+                        .or_insert(1.0);
+                    if *current_multiplier < SOFT_BUFFER_RISK_MULTIPLIER {
+                        *current_multiplier = SOFT_BUFFER_RISK_MULTIPLIER;
+                    }
+                }
+            }
+        }
+
+        edge_risk_multipliers
+    }
+
     fn edge_passable_for_mode(edge: &GraphEdge, travel_mode: &str) -> bool {
         if travel_mode.eq_ignore_ascii_case("foot") {
             edge.walkable
@@ -820,12 +899,21 @@ impl WarsawGraph {
         }
     }
 
-    fn edge_cost_for_mode(edge: &GraphEdge, travel_mode: &str) -> f64 {
-        if travel_mode.eq_ignore_ascii_case("ambulance") && !edge.major {
+    fn edge_cost_for_mode(
+        edge: &GraphEdge,
+        travel_mode: &str,
+        edge_cost_multipliers: &HashMap<String, f64>,
+    ) -> f64 {
+        let base_cost = if travel_mode.eq_ignore_ascii_case("ambulance") && !edge.major {
             edge.length_m * 1.15
         } else {
             edge.length_m
-        }
+        };
+        let risk_or_penalty_multiplier = edge_cost_multipliers
+            .get(&edge.edge_id)
+            .copied()
+            .unwrap_or(1.0);
+        base_cost * risk_or_penalty_multiplier
     }
 
     fn run_shortest_path(
@@ -834,6 +922,7 @@ impl WarsawGraph {
         goal_node_index: NodeIndex,
         travel_mode: &str,
         blocked_edge_to_blockade_id: &HashMap<String, i64>,
+        edge_cost_multipliers: &HashMap<String, f64>,
     ) -> Option<(f64, Vec<NodeIndex>)> {
         let filtered_graph = EdgeFiltered::from_fn(&self.graph, |edge_ref| {
             let edge_weight = edge_ref.weight();
@@ -844,9 +933,138 @@ impl WarsawGraph {
             &filtered_graph,
             start_node_index,
             |node_index| node_index == goal_node_index,
-            |edge_ref| Self::edge_cost_for_mode(edge_ref.weight(), travel_mode),
+            |edge_ref| {
+                Self::edge_cost_for_mode(edge_ref.weight(), travel_mode, edge_cost_multipliers)
+            },
             |_| 0.0,
         )
+    }
+
+    fn reconstruct_segments(
+        &self,
+        route_node_indices: &[NodeIndex],
+        travel_mode: &str,
+        blocked_edge_to_blockade_id: &HashMap<String, i64>,
+        edge_cost_multipliers: &HashMap<String, f64>,
+    ) -> Vec<(NodeIndex, NodeIndex, GraphEdge)> {
+        let mut traversed_segments: Vec<(NodeIndex, NodeIndex, GraphEdge)> = Vec::new();
+        for node_pair in route_node_indices.windows(2) {
+            let from_node_index = node_pair[0];
+            let to_node_index = node_pair[1];
+            let best_connecting_edge = self
+                .graph
+                .edges_connecting(from_node_index, to_node_index)
+                .filter(|edge_ref| {
+                    let edge_weight = edge_ref.weight();
+                    Self::edge_passable_for_mode(edge_weight, travel_mode)
+                        && !blocked_edge_to_blockade_id.contains_key(&edge_weight.edge_id)
+                })
+                .min_by(|left_edge, right_edge| {
+                    Self::edge_cost_for_mode(
+                        left_edge.weight(),
+                        travel_mode,
+                        edge_cost_multipliers,
+                    )
+                    .partial_cmp(&Self::edge_cost_for_mode(
+                        right_edge.weight(),
+                        travel_mode,
+                        edge_cost_multipliers,
+                    ))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|edge_ref| edge_ref.weight().clone());
+            if let Some(edge) = best_connecting_edge {
+                traversed_segments.push((from_node_index, to_node_index, edge));
+            }
+        }
+        traversed_segments
+    }
+
+    fn compute_disjoint_backup_route(
+        &self,
+        start_node_index: NodeIndex,
+        goal_node_index: NodeIndex,
+        travel_mode: &str,
+        speed_meters_per_minute: f64,
+        blocked_edge_to_blockade_id: &HashMap<String, i64>,
+        soft_danger_multipliers: &HashMap<String, f64>,
+        primary_segments: &[(NodeIndex, NodeIndex, GraphEdge)],
+    ) -> Option<Value> {
+        if primary_segments.is_empty() {
+            return None;
+        }
+        const PRIMARY_EDGE_PENALTY: f64 = 3.0;
+        let mut penalized_multipliers = soft_danger_multipliers.clone();
+        let mut primary_edge_ids: HashSet<String> = HashSet::with_capacity(primary_segments.len());
+
+        for (_, _, primary_edge) in primary_segments {
+            primary_edge_ids.insert(primary_edge.edge_id.clone());
+            let multiplier_entry = penalized_multipliers
+                .entry(primary_edge.edge_id.clone())
+                .or_insert(1.0);
+            *multiplier_entry *= PRIMARY_EDGE_PENALTY;
+        }
+
+        let (_, backup_node_indices) = self.run_shortest_path(
+            start_node_index,
+            goal_node_index,
+            travel_mode,
+            blocked_edge_to_blockade_id,
+            &penalized_multipliers,
+        )?;
+
+        let backup_segments = self.reconstruct_segments(
+            &backup_node_indices,
+            travel_mode,
+            blocked_edge_to_blockade_id,
+            &penalized_multipliers,
+        );
+        if backup_segments.is_empty() {
+            return None;
+        }
+
+        let mut backup_distance_meters = 0.0f64;
+        let mut shared_distance_meters = 0.0f64;
+        let mut corridor_streets: Vec<String> = Vec::new();
+
+        for (_, _, segment_edge) in &backup_segments {
+            backup_distance_meters += segment_edge.length_m;
+            if primary_edge_ids.contains(&segment_edge.edge_id) {
+                shared_distance_meters += segment_edge.length_m;
+            }
+            if !segment_edge.street.starts_with("Droga (") {
+                let same_as_last = corridor_streets
+                    .last()
+                    .map(|last_street| {
+                        fold_polish_ascii(last_street) == fold_polish_ascii(&segment_edge.street)
+                    })
+                    .unwrap_or(false);
+                if !same_as_last {
+                    corridor_streets.push(segment_edge.street.clone());
+                }
+            }
+        }
+
+        let overlap_ratio = shared_distance_meters / backup_distance_meters.max(1.0);
+        if overlap_ratio >= 0.80 {
+            return None;
+        }
+
+        let rounded_backup_meters = backup_distance_meters.round();
+        let backup_minutes =
+            ((backup_distance_meters / speed_meters_per_minute) * 10.0).round() / 10.0;
+        let key_streets: Vec<String> = corridor_streets.into_iter().take(4).collect();
+        let streets_joined = key_streets.join(" -> ");
+
+        Some(json!({
+            "total_distance_m": rounded_backup_meters,
+            "estimated_minutes": backup_minutes,
+            "via_streets": key_streets,
+            "summary_pl": format!(
+                "Plan B ({:.0} m, ~{:.1} min): {}",
+                rounded_backup_meters, backup_minutes, streets_joined
+            )
+        }))
     }
 
     fn pick_landmark_near(
@@ -927,13 +1145,17 @@ impl WarsawGraph {
         let active_blockades = database.list_blockades(false)?;
         let blocked_edge_to_blockade_id =
             self.build_blocked_edge_map(&active_blockades, travel_mode);
+        let soft_danger_multipliers =
+            self.build_soft_danger_multipliers(&active_blockades, &blocked_edge_to_blockade_id);
 
         let no_blockades = HashMap::new();
+        let no_multipliers = HashMap::new();
         let baseline_path = self.run_shortest_path(
             start_point.node_idx,
             goal_point.node_idx,
             travel_mode,
             &no_blockades,
+            &no_multipliers,
         );
         let mut avoided_blockade_id_set: HashSet<i64> = HashSet::new();
         if let Some((_, baseline_nodes)) = &baseline_path {
@@ -953,6 +1175,7 @@ impl WarsawGraph {
             goal_point.node_idx,
             travel_mode,
             &blocked_edge_to_blockade_id,
+            &soft_danger_multipliers,
         ) else {
             return Ok(json!({
                 "found": false,
@@ -964,28 +1187,13 @@ impl WarsawGraph {
             }));
         };
 
-        let mut traversed_segments: Vec<(NodeIndex, NodeIndex, GraphEdge)> = Vec::new();
-        for node_pair in route_node_indices.windows(2) {
-            let from_node_index = node_pair[0];
-            let to_node_index = node_pair[1];
-            let best_connecting_edge = self
-                .graph
-                .edges_connecting(from_node_index, to_node_index)
-                .filter(|edge_ref| {
-                    let edge_weight = edge_ref.weight();
-                    Self::edge_passable_for_mode(edge_weight, travel_mode)
-                        && !blocked_edge_to_blockade_id.contains_key(&edge_weight.edge_id)
-                })
-                .min_by(|left_edge, right_edge| {
-                    Self::edge_cost_for_mode(left_edge.weight(), travel_mode)
-                        .partial_cmp(&Self::edge_cost_for_mode(right_edge.weight(), travel_mode))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|edge_ref| edge_ref.weight().clone());
-            if let Some(edge) = best_connecting_edge {
-                traversed_segments.push((from_node_index, to_node_index, edge));
-            }
-        }
+        let traversed_segments = self.reconstruct_segments(
+            &route_node_indices,
+            travel_mode,
+            &blocked_edge_to_blockade_id,
+            &soft_danger_multipliers,
+        );
+        let soft_buffer_zones_active = !soft_danger_multipliers.is_empty();
 
         let polyline_coordinates: Vec<[f64; 2]> = route_node_indices
             .iter()
@@ -1145,18 +1353,28 @@ impl WarsawGraph {
             &audit_summary,
         )?;
 
-        let compact_instructions_markdown = if instruction_lines.len() > 10 {
-            let mut shortened_lines = Vec::with_capacity(11);
-            shortened_lines.extend(instruction_lines[..8].iter().cloned());
+        let compact_instructions_markdown = if instruction_lines.len() > 7 {
+            let mut shortened_lines = Vec::with_capacity(8);
+            shortened_lines.extend(instruction_lines[..5].iter().cloned());
             shortened_lines.push(format!(
                 "... (+{} odcinków pośrednich, pełna trasa #{route_id})",
-                instruction_lines.len() - 10
+                instruction_lines.len() - 7
             ));
             shortened_lines.extend(instruction_lines[instruction_lines.len() - 2..].iter().cloned());
             shortened_lines.join("\n")
         } else {
             full_instructions_markdown
         };
+
+        let backup_route = self.compute_disjoint_backup_route(
+            start_point.node_idx,
+            goal_point.node_idx,
+            travel_mode,
+            speed_meters_per_minute,
+            &blocked_edge_to_blockade_id,
+            &soft_danger_multipliers,
+            &traversed_segments,
+        );
 
         Ok(json!({
             "found": true,
@@ -1174,9 +1392,11 @@ impl WarsawGraph {
             },
             "total_distance_m": total_distance_meters.round(),
             "estimated_minutes": estimated_minutes,
+            "soft_danger_buffer_active": soft_buffer_zones_active,
             "avoided_blockades": avoided_blockade_details,
             "steps_count": street_legs.len(),
             "instructions_md": compact_instructions_markdown,
+            "backup_route": backup_route,
             "audit_hash": audit_hash
         }))
     }
@@ -1232,6 +1452,8 @@ impl WarsawGraph {
         let active_blockades = database.list_blockades(false)?;
         let blocked_edge_to_blockade_id =
             self.build_blocked_edge_map(&active_blockades, &nearest_request.mode);
+        let soft_danger_multipliers =
+            self.build_soft_danger_multipliers(&active_blockades, &blocked_edge_to_blockade_id);
 
         let mut best_reachable_target: Option<(PoiRecord, ResolvedPoint, f64)> = None;
         for candidate_poi in candidate_pois.into_iter().take(12) {
@@ -1244,6 +1466,7 @@ impl WarsawGraph {
                 target_node_index,
                 &nearest_request.mode,
                 &blocked_edge_to_blockade_id,
+                &soft_danger_multipliers,
             ) else {
                 continue;
             };

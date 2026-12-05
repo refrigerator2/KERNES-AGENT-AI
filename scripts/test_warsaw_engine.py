@@ -372,6 +372,9 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                     },
                 )
                 self.assertTrue(detour_route["found"])
+                self.assertTrue(detour_route["soft_danger_buffer_active"])
+                self.assertIsNotNone(detour_route["backup_route"])
+                self.assertIn("Plan B", detour_route["backup_route"]["summary_pl"])
                 self.assertGreaterEqual(len(detour_route["avoided_blockades"]), 1)
                 self.assertIn("[OSM POI #", detour_route["instructions_md"])
 
@@ -502,6 +505,132 @@ class TestRustMcpEngineReliability(unittest.TestCase):
         )
         verification = json.loads(verify_proc.stdout)
         self.assertTrue(verification["valid"])
+
+    def test_mcp_plan_b_backup_route_and_soft_danger_buffer_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="nk_mcp_planb_") as temp_dir_str:
+            process = self._spawn_mcp(Path(temp_dir_str))
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                def call_tool(request_id: int, tool_name: str, arguments: dict) -> dict:
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "arguments": arguments},
+                    }
+                    process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                    process.stdin.flush()
+                    response = json.loads(process.stdout.readline())
+                    result = response["result"]
+                    self.assertFalse(result.get("isError"), f"{tool_name} failed: {result}")
+                    raw_text = result["content"][0]["text"]
+                    self.assertLess(len(raw_text), 1550)
+                    return json.loads(raw_text)
+
+                # 1. Baseline Warsaw route: no active area hazards -> soft_danger_buffer_active is False, Plan B exists
+                baseline = call_tool(
+                    1,
+                    "route",
+                    {
+                        "from": "Marszałkowska / Świętokrzyska",
+                        "to": "Nowy Świat / Aleje Jerozolimskie",
+                        "mode": "ambulance",
+                    },
+                )
+                self.assertTrue(baseline["found"])
+                self.assertFalse(baseline["soft_danger_buffer_active"])
+                self.assertIsNotNone(baseline["backup_route"])
+                self.assertGreaterEqual(len(baseline["backup_route"]["via_streets"]), 1)
+                self.assertTrue(baseline["backup_route"]["summary_pl"].startswith("Plan B"))
+
+                # 2. Fallen tree (non-area hazard, 35m) keeps soft_danger_buffer_active False
+                tree_blk = call_tool(
+                    2,
+                    "add_blockade",
+                    {
+                        "raw_text": "Drzewo na Tamce",
+                        "street": "Tamka",
+                        "hazard_type": "fallen_tree",
+                        "source_tier": "responder",
+                    },
+                )
+                self.assertTrue(tree_blk["saved"])
+                route_with_tree = call_tool(
+                    3,
+                    "route",
+                    {
+                        "from": "Marszałkowska / Świętokrzyska",
+                        "to": "Nowy Świat / Aleje Jerozolimskie",
+                        "mode": "ambulance",
+                    },
+                )
+                self.assertFalse(route_with_tree["soft_danger_buffer_active"])
+
+                # 3. Downed powerline / fire (area hazard >= 50m) activates soft_danger_buffer_active on both route and find_nearest
+                fire_blk = call_tool(
+                    4,
+                    "add_blockade",
+                    {
+                        "raw_text": "Pożar stacji na Nowym Świecie przy Świętokrzyskiej",
+                        "street": "Nowy Świat",
+                        "cross_street": "Świętokrzyska",
+                        "hazard_type": "fire",
+                        "source_tier": "responder",
+                    },
+                )
+                self.assertTrue(fire_blk["saved"])
+                fire_id = fire_blk["blockade"]["id"]
+
+                route_with_fire = call_tool(
+                    5,
+                    "route",
+                    {
+                        "from": "Marszałkowska / Świętokrzyska",
+                        "to": "Nowy Świat / Aleje Jerozolimskie",
+                        "mode": "ambulance",
+                    },
+                )
+                self.assertTrue(route_with_fire["soft_danger_buffer_active"])
+                self.assertIsNotNone(route_with_fire["backup_route"])
+
+                nearest_with_fire = call_tool(
+                    6,
+                    "find_nearest",
+                    {
+                        "from": "Marszałkowska / Świętokrzyska",
+                        "category": "pharmacy",
+                        "mode": "foot",
+                    },
+                )
+                self.assertTrue(nearest_with_fire["found"])
+                self.assertTrue(nearest_with_fire["soft_danger_buffer_active"])
+
+                # 4. Clearing the fire deactivates soft_danger_buffer_active
+                call_tool(
+                    7,
+                    "clear_blockade",
+                    {"blockade_id": fire_id, "reason": "Pożar ugaszony"},
+                )
+                route_after_clear = call_tool(
+                    8,
+                    "route",
+                    {
+                        "from": "Marszałkowska / Świętokrzyska",
+                        "to": "Nowy Świat / Aleje Jerozolimskie",
+                        "mode": "ambulance",
+                    },
+                )
+                self.assertFalse(route_after_clear["soft_danger_buffer_active"])
+
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                for pipe in (process.stdin, process.stdout, process.stderr):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
 
 
 if __name__ == "__main__":

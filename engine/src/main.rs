@@ -1331,6 +1331,269 @@ mod tests {
     }
 
     #[test]
+    fn test_disjoint_backup_route_plan_b() {
+        let (engine, test_root_dir) = build_test_engine("plan_b");
+
+        // Primary route 1 -> 2 is direct along Świętokrzyska (570m);
+        // Plan B should use Marszałkowska -> Aleje Jerozolimskie -> Nowy Świat (1640m).
+        let route_result = dispatch_tool(
+            &engine,
+            "route",
+            json!({
+                "from": {"node_id": 1},
+                "to": {"node_id": 2},
+                "mode": "ambulance"
+            }),
+        )
+        .unwrap();
+        assert_eq!(route_result["found"], true);
+        assert_eq!(route_result["total_distance_m"], 570.0);
+
+        let backup_route = &route_result["backup_route"];
+        assert!(!backup_route.is_null(), "expected Plan B backup_route");
+        assert_eq!(backup_route["total_distance_m"], 1640.0);
+        let via_streets: Vec<String> =
+            serde_json::from_value(backup_route["via_streets"].clone()).unwrap();
+        assert!(via_streets.iter().any(|street| street == "Marszałkowska"));
+        assert!(via_streets.iter().any(|street| street == "Aleje Jerozolimskie"));
+        assert!(backup_route["summary_pl"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Plan B"));
+
+        let _ = fs::remove_dir_all(test_root_dir);
+    }
+
+    #[test]
+    fn test_soft_danger_buffer_steers_away_from_nearby_fire() {
+        let timestamp_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let test_root_dir =
+            std::env::temp_dir().join(format!("nk_int_softbuf_{timestamp_nanos}"));
+        let data_directory = test_root_dir.join("data");
+        let backup_directory = data_directory.join("backups");
+        fs::create_dir_all(&backup_directory).unwrap();
+
+        // Corridor A (1 -> 2 -> 3, "BliskaPożaru", 400m total) passes ~110m from fire at node 10-11 ("Ogniskowa").
+        // Corridor B (1 -> 4 -> 3, "BezpiecznaAleja", 600m total) passes ~450m north, outside the 160m soft buffer.
+        let custom_graph_json = json!({
+            "nodes": [
+                {"id": 1,  "lat": 52.2300, "lon": 21.0000},
+                {"id": 2,  "lat": 52.2300, "lon": 21.0030},
+                {"id": 3,  "lat": 52.2300, "lon": 21.0060},
+                {"id": 4,  "lat": 52.2340, "lon": 21.0030},
+                {"id": 10, "lat": 52.2293, "lon": 21.0028},
+                {"id": 11, "lat": 52.2293, "lon": 21.0032}
+            ],
+            "edges": [
+                {"edge_id": "e_close_1", "from": 1, "to": 2, "street": "BliskaPożaru", "highway": "primary", "length_m": 200.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_close_2", "from": 2, "to": 3, "street": "BliskaPożaru", "highway": "primary", "length_m": 200.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_safe_1",  "from": 1, "to": 4, "street": "BezpiecznaAleja", "highway": "primary", "length_m": 300.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_safe_2",  "from": 4, "to": 3, "street": "BezpiecznaAleja", "highway": "primary", "length_m": 300.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_fire_0",  "from": 10, "to": 11, "street": "Ogniskowa", "highway": "residential", "length_m": 30.0, "drivable": true, "walkable": true, "major": false}
+            ]
+        });
+
+        let graph_file_path = data_directory.join("warsaw_graph.json");
+        fs::write(
+            &graph_file_path,
+            serde_json::to_string(&custom_graph_json).unwrap(),
+        )
+        .unwrap();
+
+        let engine = Engine::init(&EngineConfig {
+            db_path: data_directory.join("crisis.db"),
+            graph_path: graph_file_path,
+            data_dir: data_directory,
+            backup_dir: backup_directory,
+        })
+        .unwrap();
+
+        // Before fire: chooses shorter BliskaPożaru (400m)
+        let route_before = dispatch_tool(
+            &engine,
+            "route",
+            json!({ "from_node": 1, "to_node": 3, "mode": "ambulance" }),
+        )
+        .unwrap();
+        assert_eq!(route_before["total_distance_m"], 400.0);
+        assert_eq!(route_before["soft_danger_buffer_active"], false);
+
+        // Add fire on Ogniskowa with 80m hard radius -> 160m soft buffer covers BliskaPożaru (~111m away) without hard-blocking it!
+        let fire_added = dispatch_tool(
+            &engine,
+            "add_blockade",
+            json!({
+                "raw_text": "Pożar budynku na Ogniskowej",
+                "street": "Ogniskowa",
+                "hazard_type": "fire",
+                "radius_m": 80.0,
+                "source_tier": "responder"
+            }),
+        )
+        .unwrap();
+        assert_eq!(fire_added["saved"], true);
+
+        // After fire: soft buffer (2.5x penalty on BliskaPożaru -> 1000m effective cost) steers onto BezpiecznaAleja (600m)!
+        let route_after = dispatch_tool(
+            &engine,
+            "route",
+            json!({ "from_node": 1, "to_node": 3, "mode": "ambulance" }),
+        )
+        .unwrap();
+        assert_eq!(route_after["soft_danger_buffer_active"], true);
+        assert_eq!(route_after["total_distance_m"], 600.0);
+        assert!(route_after["instructions_md"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BezpiecznaAleja"));
+
+        let _ = fs::remove_dir_all(test_root_dir);
+    }
+
+    #[test]
+    fn test_backup_route_is_null_when_only_single_corridor_exists_and_tree_has_no_soft_buffer() {
+        let (engine, test_root_dir) = build_test_engine("single_corridor");
+
+        // Block Marszałkowska (1-3) and Emilii Plater (5-6) with fire so ONLY Świętokrzyska (1-2) connects 1 -> 2.
+        dispatch_tool(
+            &engine,
+            "add_blockade",
+            json!({
+                "raw_text": "Pożar na Marszałkowskiej",
+                "street": "Marszałkowska",
+                "cross_street": "Aleje Jerozolimskie",
+                "hazard_type": "fire",
+                "source_tier": "responder"
+            }),
+        )
+        .unwrap();
+        let powerline_blockade = dispatch_tool(
+            &engine,
+            "add_blockade",
+            json!({
+                "raw_text": "Zerwana linia na Emilii Plater",
+                "street": "Emilii Plater",
+                "cross_street": "Aleje Jerozolimskie",
+                "hazard_type": "downed_powerline",
+                "source_tier": "responder"
+            }),
+        )
+        .unwrap();
+        assert_eq!(powerline_blockade["saved"], true);
+
+        // Only direct edge 1 -> 2 remains open, so overlap >= 80% -> backup_route must be null.
+        let single_route = dispatch_tool(
+            &engine,
+            "route",
+            json!({ "from_node": 1, "to_node": 2, "mode": "ambulance" }),
+        )
+        .unwrap();
+        assert_eq!(single_route["found"], true);
+        assert!(
+            single_route["backup_route"].is_null(),
+            "expected null backup_route when no disjoint corridor exists, got: {}",
+            single_route["backup_route"]
+        );
+
+        let _ = fs::remove_dir_all(test_root_dir);
+
+        // Verify non-area hazard (fallen_tree, 35m radius) does NOT activate soft_danger_buffer_active,
+        // whereas downed_powerline (65m radius -> 130m soft buffer) DOES.
+        let timestamp_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tree_root_dir =
+            std::env::temp_dir().join(format!("nk_int_tree_vs_power_{timestamp_nanos}"));
+        let data_directory = tree_root_dir.join("data");
+        let backup_directory = data_directory.join("backups");
+        fs::create_dir_all(&backup_directory).unwrap();
+
+        let two_corridor_graph = json!({
+            "nodes": [
+                {"id": 1,  "lat": 52.2300, "lon": 21.0000},
+                {"id": 2,  "lat": 52.2300, "lon": 21.0030},
+                {"id": 3,  "lat": 52.2300, "lon": 21.0060},
+                {"id": 4,  "lat": 52.2340, "lon": 21.0030},
+                {"id": 10, "lat": 52.2293, "lon": 21.0028},
+                {"id": 11, "lat": 52.2293, "lon": 21.0032}
+            ],
+            "edges": [
+                {"edge_id": "e_close_1", "from": 1, "to": 2, "street": "BliskaDroga", "highway": "primary", "length_m": 200.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_close_2", "from": 2, "to": 3, "street": "BliskaDroga", "highway": "primary", "length_m": 200.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_safe_1",  "from": 1, "to": 4, "street": "DalekaAleja", "highway": "primary", "length_m": 300.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_safe_2",  "from": 4, "to": 3, "street": "DalekaAleja", "highway": "primary", "length_m": 300.0, "drivable": true, "walkable": true, "major": true},
+                {"edge_id": "e_haz_0",   "from": 10, "to": 11, "street": "Boczna", "highway": "residential", "length_m": 30.0, "drivable": true, "walkable": true, "major": false}
+            ]
+        });
+        let graph_file_path = data_directory.join("warsaw_graph.json");
+        fs::write(
+            &graph_file_path,
+            serde_json::to_string(&two_corridor_graph).unwrap(),
+        )
+        .unwrap();
+        let tree_engine = Engine::init(&EngineConfig {
+            db_path: data_directory.join("crisis.db"),
+            graph_path: graph_file_path,
+            data_dir: data_directory,
+            backup_dir: backup_directory,
+        })
+        .unwrap();
+
+        let tree_blk = dispatch_tool(
+            &tree_engine,
+            "add_blockade",
+            json!({
+                "raw_text": "Zwalone drzewo na Bocznej",
+                "street": "Boczna",
+                "hazard_type": "fallen_tree",
+                "source_tier": "responder"
+            }),
+        )
+        .unwrap();
+        let tree_route = dispatch_tool(
+            &tree_engine,
+            "route",
+            json!({ "from_node": 1, "to_node": 3, "mode": "ambulance" }),
+        )
+        .unwrap();
+        assert_eq!(tree_route["soft_danger_buffer_active"], false);
+        assert_eq!(tree_route["total_distance_m"], 400.0);
+
+        dispatch_tool(
+            &tree_engine,
+            "clear_blockade",
+            json!({ "blockade_id": tree_blk["blockade"]["id"], "reason": "Usunięto drzewo" }),
+        )
+        .unwrap();
+
+        dispatch_tool(
+            &tree_engine,
+            "add_blockade",
+            json!({
+                "raw_text": "Zerwane kable pod napięciem na Bocznej",
+                "street": "Boczna",
+                "hazard_type": "downed_powerline",
+                "source_tier": "responder"
+            }),
+        )
+        .unwrap();
+        let powerline_route = dispatch_tool(
+            &tree_engine,
+            "route",
+            json!({ "from_node": 1, "to_node": 3, "mode": "ambulance" }),
+        )
+        .unwrap();
+        assert_eq!(powerline_route["soft_danger_buffer_active"], true);
+        assert_eq!(powerline_route["total_distance_m"], 600.0);
+
+        let _ = fs::remove_dir_all(tree_root_dir);
+    }
+
+    #[test]
     fn test_fast_cpu_ocr_pipeline_without_vlm() {
         let (engine, test_root_dir) = build_test_engine("ocr");
 
