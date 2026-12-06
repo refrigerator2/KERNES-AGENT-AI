@@ -1,35 +1,36 @@
 # Nawigator Kryzysowy — Offline Crisis Navigator (Warsaw)
 
-> **B#L (BEST Hacking League) — JetBrains AI Track: Lokalni agenci: Modele Odporne na Kryzys**
+> **B#L (BEST Hacking League) — JetBrains AI Track: *Lokalni agenci: Modele Odporne na Kryzys***
 
-**Nawigator Kryzysowy** is a **100% offline, GPS-free, internet-free AI navigation & crisis-routing agent** designed for blackouts, cyberattacks, and telecom outages. Built around a real local OpenStreetMap road & landmark graph of **Warsaw**, it runs directly inside **JetBrains IDE (Air)** via **ACP (`stdio`)** alongside a **live offline tactical map dashboard**.
+**Nawigator Kryzysowy** is a **100% offline, GPS-free, internet-free AI navigation & crisis-routing agent** built for blackouts, cyberattacks, and telecom/GPS jamming. Powered by a local OpenStreetMap road & landmark graph of **Warsaw**, it runs inside **JetBrains IDE (Air)** via **ACP (`stdio`)** alongside a **zero-CDN offline tactical map dashboard** with live ambulance response-time analysis, offline voice transcription, photo localization, and a tamper-evident SHA-256 Black Box.
+
+![Live Offline Dashboard — Warsaw](screenshots/01_live_dashboard_warsaw.png)
 
 ---
 
-## 1. The Problem & Idea
+## 1. Problem & Solution
 
-During a blackout or cyberattack, Google Maps, cell networks, and cloud AI vanish instantly. Roads are blocked by fires, fallen trees, or floods, and information arrives in chaotic, fragmented Polish messages (*"Na Marszałkowskiej przy Świętokrzyskiej runęło drzewo, nie da się przejechać!"*). People may not even know their exact street address or have working GPS.
+During a blackout, cyberattack, or electronic-warfare GPS jam, cloud maps, cell networks, and cloud LLMs disappear instantly. Roads are blocked by fires, fallen trees, or floods, and reports arrive as chaotic, fragmented Polish messages (*"Na Marszałkowskiej przy Świętokrzyskiej pożar, nie da się przejść!"*). People often do not know their exact street address and have no GPS blue dot.
 
-**Nawigator Kryzysowy** solves this with **4 core offline capabilities**:
+**Nawigator Kryzysowy** solves this completely offline with **5 core capabilities**:
 
-1. **Lost-User Localization (Text + Photo → Exact Spot, No Photo DB Needed)**
-   * A lost user describes nearby surroundings (*"widzę kościół, Żabkę i przystanek tramwajowy"*) **or** uploads a photo of a street sign / storefront / landmark.
-   * **Fast OCR (`rapidocr-onnxruntime`)** runs first (~200 ms, 0 VRAM); a lightweight local VLM (`qwen2.5vl:3b` / `gemma3:4b`) runs only as fallback if no text is detected.
-   * A deterministic spatial triangulation tool queries the offline Warsaw **SQLite FTS5 + R-Tree** POI database to find intersections where those landmarks co-occur within ~120 m, then asks 1 short confirmation question.
+1. **GPS-Free Lost-User Localization (Text + Photo + Voice → Exact Intersection)**
+   * **Text clues:** Describe two nearby landmarks (*"Widzę Rotundę i wejście do metra Centrum"*) → deterministic **SQLite FTS5 + R-Tree** spatial triangulation finds the exact intersection within ~150 m and asks one calm confirmation question when multiple candidates match.
+   * **Photo localization (`analyze_photo`):** Runs fast CPU **Tesseract OCR** (`data/tessdata/pol.traineddata`, ~300 ms, 0 VRAM) with word-confidence filtering (`>= 70%`) and road-sign destination filtering first; falls back to a local VLM (`qwen2.5vl:3b` via Ollama) with a 3-step anti-hallucination verification pipeline only when OCR yields no grounded match.
+   * **Offline voice input (`agent/voice.py`):** Local **Whisper (`faster-whisper`)** transcribes Polish/English voice recordings from the dashboard microphone or ACP audio blocks with zero cloud calls.
 2. **Dynamic Hazard Reporting, Persistent Blockades & Soft Danger Buffers**
-   * Users or dispatchers report hazards naturally (*"Nie mogę tu przejść, na Świętokrzyskiej przy Nowym Świecie jest pożar!"*).
-   * The agent normalizes Polish street declensions (*Marszałkowskiej → Marszałkowska*), checks for duplicates/conflicts, applies hazard-aware radius rules (e.g., fires hard-block roads within `100 m` for all mobility types; fallen trees block ambulances within `35 m` while allowing pedestrians), and saves blockades to SQLite so **no future route proposes that blocked road again**.
-   * **Soft Danger Buffer (`1×..2×` hazard radius):** Around area hazards (`fire`, `gas_leak`, `explosion`, `downed_powerline`, `chemical`), non-blocked streets inside the outer `1×..2× radius_m` zone (e.g., `100–200 m` around a fire) receive a **`2.5×` risk cost penalty**, automatically steering routes away from smoke and crowds when a safer corridor exists without cutting off neighborhoods that have no other exit.
-   * Closing a major arterial road on a single unverified report pauses for human confirmation via **ACP `session/request_permission`**.
-3. **GPS-Free Landmark Turn-by-Turn Routing + Disjoint Backup Route (*Plan B*)**
-   * Deterministic **Dijkstra** on the offline Warsaw road graph guarantees valid, real-world routes (the LLM **cannot** hallucinate roads).
-   * Every turn is enriched with **real nearby OpenStreetMap landmarks** (tram/metro stops, pharmacies, churches, parks, shops) and exact meter distances:
-     > *"Idź prosto 310 m ul. Świętokrzyską → skręć w LEWO (po prawej: [OSM POI #249: Aptekarz Warszawski])."*
-   * **Disjoint Backup Route (*Plan B*):** Every `route` and `find_nearest` call runs a secondary Dijkstra pass penalizing primary edges by `3.0×` to compute a distinct fallback corridor (`backup_route`) in case a fire or flood spreads mid-journey (`null` if only a single corridor/bridge exists).
-   * Also supports **`find_nearest(category)`** (closest truly reachable hospital, shelter, pharmacy, or police station around active blockades).
-4. **Black Box Audit Trail, Auto-Backups & Live Offline Map**
-   * Every tool call, blockade, and operator approval is recorded in a **SHA-256 hash-chained `audit_log`** (tamper-evident Black Box) with automatic SQLite snapshots before critical writes.
-   * A **100% offline live dashboard** (zero external map tiles/CDNs) renders the Warsaw road network from local GeoJSON, highlighting blocked roads in **red**, unverified rumors in **yellow**, and the active detour route in **green** — mobile-friendly over a local Wi-Fi hotspot.
+   * Normalizes Polish street declensions (*Marszałkowskiej → Marszałkowska*, *Świętokrzyskiej → Świętokrzyska*), checks duplicates/conflicts (`check_conflicts`), and saves blockades in SQLite WAL so no future route crosses a blocked road.
+   * **Soft Danger Buffer (`1×..2×` hazard radius):** Area hazards (`fire`, `gas_leak`, `explosion`, `downed_powerline`, `chemical`) apply a **`2.5×` cost penalty** to nearby open edges, automatically steering routes away from smoke/danger without isolating neighborhoods.
+   * **Human-in-the-Loop Operator Control (`ACP session/request_permission`):** Every write (`add_blockade`, `clear_blockade`, `resolve_conflict`) pauses for explicit operator approval in JetBrains Air or the dashboard, showing a live **Ambulance Impact Preview (`impact_preview`)** before committing.
+3. **Deterministic Landmark Routing + Disjoint *Plan B* (Rust `< 2 ms`)**
+   * In-memory **`petgraph` Dijkstra** on the real Warsaw road network guarantees the LLM **cannot hallucinate streets or distances** (enforced by both a routing tool guard and a citation-without-tool guard in `agent/acp_agent.py`).
+   * Every step cites real nearby OpenStreetMap landmarks verbatim (`[OSM POI #id: name]`), plus an automatic disjoint **Plan B** (`backup_route`, computed by penalizing primary edges `3.0×`) and **`find_nearest(category)`** (hospital, pharmacy, shelter, police, fire station, metro).
+4. **Ambulance Access Analysis (*Dojazd karetek*)**
+   * Multi-source Dijkstra from all **11 Warsaw hospitals** computes real-time ambulance response times (`700 m/min`) across every drivable street, highlighting delayed and cut-off areas on the map (`GET /api/ambulance-coverage`) and previewing exact EMS impact before any blockade is approved (`impact_preview`).
+5. **SHA-256 Black Box, Auto-Backups & Zero-CDN Offline Map**
+   * Every state-changing action appends to `audit_log` with `entry_hash = SHA256(prev_hash || timestamp || action || params_json || result_summary)`, verified independently by both Rust (`verify_blackbox`) and Go (`GET /api/blackbox/export`).
+   * Automatic timestamped SQLite backups (`data/backups/`) run before critical writes, plus one-click consistent `VACUUM INTO` DB export (`GET /api/backup/db`).
+   * Pure **HTML5 Canvas** offline map served by a single Go binary (zero external tiles, zero external CDNs, locally bundled `InterVariable.woff2`, Light/Dark themes, mobile-friendly over a local Wi-Fi hotspot).
 
 ---
 
@@ -37,169 +38,156 @@ During a blackout or cyberattack, Google Maps, cell networks, and cloud AI vanis
 
 > *Required by competition rules: documentation of all datasets used.*
 
-* **Road Network Graph (`data/warsaw_graph.json` & `data/warsaw_roads.geojson`):**
-  * **Source:** OpenStreetMap contributors, extracted via `osmnx` (`ox.graph_from_place("Warsaw, Poland", network_type="all")` — or a bounding box around central Warsaw for ultra-fast startup).
-  * **Usage:** Offline deterministic Dijkstra routing, street-name geocoding, and offline tactical map rendering without external tile servers.
-* **Points of Interest / Landmarks (`pois` table in `data/crisis.db`):**
-  * **Source:** OpenStreetMap contributors, extracted via `osmnx.features_from_place("Warsaw, Poland", tags=...)` (amenities, shops, tram/metro/bus stops, parks, healthcare, churches, schools, bridges).
-  * **Usage:** Fast offline spatial triangulation (`locate_by_clues`), GPS-free turn-by-turn landmark enrichment, and nearest-safe-point (`find_nearest`) routing.
-* **Synthetic Crisis Reports (`data/demo_reports.json`):**
-  * Curated realistic Polish crisis messages (with declensions, typos, duplicates, and conflicting reports) created specifically for testing and live demo verification.
+* **Warsaw Road Network (`data/warsaw_graph.json` & `data/warsaw_roads.geojson`):**
+  * **Source:** © OpenStreetMap contributors (ODbL), exported once before offline operation via `scripts/build_warsaw_data.py` (`osmnx`, central Warsaw bounding box `52.180–52.285 N, 20.920–21.100 E`).
+  * **Scale:** **16,584 road nodes**, **34,640 directed edges**, **17,320 rendered road features**, **490 named streets**.
+  * **Usage:** In-memory deterministic Dijkstra routing, Polish fuzzy street geocoding, ambulance coverage modeling, and 100% offline Canvas map rendering.
+* **Warsaw Points of Interest (`pois`, `pois_fts`, `pois_rtree` in `data/crisis.db`):**
+  * **Source:** © OpenStreetMap contributors (ODbL), extracted via `scripts/build_warsaw_data.py`.
+  * **Scale:** **3,460 indexed POIs** (including **11 hospitals**, pharmacies, metro/tram/bus stops, shelters, churches, schools, parks, shops, and landmarks).
+  * **Usage:** Sub-millisecond FTS5 text search + R-Tree proximity lookups for `locate_by_clues`, `analyze_photo`, landmark turn-by-turn enrichment, and `find_nearest`.
+* **Curated Polish Crisis Reports (`data/demo_reports.json`):**
+  * **Scale:** **8 realistic Polish crisis scenarios** (declensions, typos, duplicates, and conflicting reports) for automated testing and one-click live demo replay.
+* **Offline Models & OCR Data:**
+  * Local Ollama models (`qwen3:8b` / `qwen2.5:7b` for chat & tool calling; `qwen2.5vl:3b` for VLM photo fallback), local Tesseract Polish/English traineddata (`data/tessdata/`), and local `faster-whisper` small model (`data/whisper/`).
 
 ---
 
-## 3. System Architecture & Tech Stack
+## 3. Quickstart & Verification
 
-```text
-JetBrains IDE (Air) ── stdio / ACP ──> agent/acp_agent.py (Python + Ollama)
-                                              │
-                              ┌───────────────┼───────────────┐
-                              ▼               ▼               ▼
-                      extract / LLM    engine/ (Rust)      data/crisis.db
-                      (qwen2.5:7b)     (MCP / local RPC)   (SQLite WAL)
-                      - Polish NLP     - locate_by_clues   - reports
-                      - Tool loop      - geocode (fuzzy)   - blockades
-                      - Citations      - route (petgraph)  - pois + FTS5 + R-Tree
-                      - Permissions    - landmark_enrich   - audit_log (SHA-256)
-                                       - conflict_check           ▲
-                                       - OCR / VLM hook           │ (reads WAL)
-                                                        dashboard/ (Go binary)
-                                                        http://localhost:8080
-                                                        (Offline Warsaw GeoJSON map)
+### Prerequisites
+* **Rust** (`cargo`), **Go** (1.22+), **Python 3.12+**, **Tesseract OCR**, and **Ollama** running locally (or on a LAN/Tailscale GPU host).
+
+### 1. Build the Offline Data & Rust Engine
+```bash
+# Optional (only needed once if data/warsaw_graph.json & data/crisis.db are not present):
+python3 scripts/build_warsaw_data.py
+
+# Build the release Rust MCP/routing engine:
+cargo build --release --manifest-path engine/Cargo.toml
 ```
 
-### Key Stack Choices
-* **Local LLM:** Ollama (`qwen2.5:7b` or `qwen3:8b` via `OLLAMA_HOST`; `qwen2.5:3b` laptop fallback).
-* **ACP Core (Python — Misha):** `agent-client-protocol` (`stdio` JSON-RPC) + `~/.jetbrains/acp.json`.
-* **Geo / Routing Engine (Rust — Tsimur):** Compiled Rust binary (`petgraph` for <2 ms Dijkstra, `rusqlite` with bundled FTS5 + R-Tree, `strsim` for Polish fuzzy matching, `sha2` for Black Box hash chain, `tesseract` / OCR + Ollama VLM fallback) exposed via **MCP over `stdio`** (or local JSON-RPC) so the Warsaw graph stays in memory.
-* **One-Time Data Builder (`scripts/`):** Tiny `osmnx` Python script run once before offline mode to export `data/warsaw_graph.json`, `data/warsaw_roads.geojson`, and seed `data/crisis.db`.
-* **Live Offline Dashboard (Go — Andrii):** Single static Go binary serving HTML + local GeoJSON canvas/Leaflet map (zero external CDNs/tiles), reading the shared SQLite WAL database.
-* **Storage:** Single local SQLite database (`data/crisis.db`) in **WAL mode** — zero Docker/Postgres overhead, crash-safe during sudden power loss.
+### 2. Install Python ACP Agent Dependencies
+```bash
+python3 -m venv agent/.venv
+agent/.venv/bin/pip install -r agent/requirements.txt
+```
 
-### JetBrains IDE Configuration (`~/.jetbrains/acp.json`)
+### 3. Configure JetBrains IDE (Air) — `~/.jetbrains/acp.json`
+Use `scripts/setup_jetbrains.py` or copy [agent/acp.example.json](agent/acp.example.json) to `~/.jetbrains/acp.json`:
 ```json
 {
   "agent_servers": {
     "Nawigator Kryzysowy": {
-      "command": "/abs/path/to/.venv/bin/python",
+      "command": "/abs/path/to/KERNES-AGENT-AI/agent/.venv/bin/python",
       "args": ["/abs/path/to/KERNES-AGENT-AI/agent/acp_agent.py"],
       "env": {
         "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "OLLAMA_MODEL": "qwen2.5:7b",
-        "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db",
-        "WARSAW_GRAPH_PATH": "/abs/path/to/KERNES-AGENT-AI/data/warsaw_graph.json"
-      }
+        "OLLAMA_MODEL": "qwen3:8b",
+        "OLLAMA_VLM_MODEL": "qwen2.5vl:3b",
+        "CRISIS_ENGINE_PATH": "/abs/path/to/KERNES-AGENT-AI/engine/target/release/crisis-engine",
+        "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db"
+      },
+      "use_idea_mcp": false,
+      "use_custom_mcp": false
     }
   }
 }
 ```
+> **Hardware portability note:** All Ollama endpoints are configured via `OLLAMA_HOST`, `OLLAMA_MODEL`, and `OLLAMA_VLM_MODEL` with zero code edits. During demos we can point `OLLAMA_HOST` to a LAN/Tailscale desktop GPU (`qwen3:8b` + `qwen2.5vl:3b`), while on a standalone offline laptop it runs locally on `127.0.0.1:11434` (`qwen2.5:3b` / `qwen3:8b`).
 
-### Rust MCP Engine (`engine/target/release/crisis-engine`)
-Built by **Tsimur**. Loads `data/warsaw_graph.json` once into `petgraph` memory (~25 ms startup) and speaks **MCP JSON-RPC 2.0 over `stdio`** (zero debug output on `stdout`; diagnostics on `stderr`).
+### 4. Start the Offline Tactical Map Dashboard
+```bash
+cd dashboard
+OLLAMA_HOST=http://127.0.0.1:11434 OLLAMA_MODEL=qwen3:8b OLLAMA_VLM_MODEL=qwen2.5vl:3b go run .
+# Open http://localhost:8080 (works with Wi-Fi completely disabled)
+```
 
-* **Spawn as MCP `stdio` server (for Misha's `agent/acp_agent.py`):**
-  ```json
-  {
-    "mcpServers": {
-      "crisis-engine": {
-        "command": "/abs/path/to/KERNES-AGENT-AI/engine/target/release/crisis-engine",
-        "args": ["mcp"],
-        "env": {
-          "CRISIS_DATA_DIR": "/abs/path/to/KERNES-AGENT-AI/data",
-          "CRISIS_DB_PATH": "/abs/path/to/KERNES-AGENT-AI/data/crisis.db",
-          "WARSAW_GRAPH_PATH": "/abs/path/to/KERNES-AGENT-AI/data/warsaw_graph.json",
-          "OLLAMA_HOST": "http://127.0.0.1:11434",
-          "OLLAMA_VLM_MODEL": "qwen2.5vl:3b"
-        }
-      }
-    }
-  }
-  ```
-* **CLI smoke helpers:** `crisis-engine list-tools`, `crisis-engine call <tool> '<json>'`, `crisis-engine verify-blackbox`.
-* **Exposed MCP Tools:** `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `add_blockade`, `clear_blockade`, `resolve_conflict`, `route`, `find_nearest`, `list_blockades`, `verify_blackbox`, `impact_preview`.
-* **Ambulance access ("Dojazd karetek"):** one multi-source Dijkstra from every hospital (OSM POIs named "Szpital", outpatient clinics excluded) gives each road node its ambulance time at 700 m/min under the active blockades.
-  * `impact_preview` takes the same arguments as `add_blockade`, places the hazard on exactly the same edges, and writes nothing (no report, backup or audit entry). It returns `summary_pl` plus counts of crossings that lose access, get ≥30 s slower or drop past the 8-minute EMS norm, and up to three worst places with `[OSM POI #id]` citations. The ACP agent calls it itself before `session/request_permission` for `add_blockade` and shows the summary in the permission window; it is not offered to the model.
-  * `ambulance_coverage` (CLI only, `crisis-engine call ambulance_coverage '{}'`, ~1 MB) buckets every open drivable edge by whole minutes and lists edges that active blockades slowed down or cut off. The dashboard serves it at `GET /api/ambulance-coverage` for the "Dojazd karetek" map layer.
-* **Route Enrichment Fields:** Both `route` and `find_nearest` return `avoided_blockades` (exact `[Blokada #id, Raport #ids]` citations), `soft_danger_buffer_active` (`bool`), `instructions_md` (with `[OSM POI #id: name]` citations), and `backup_route` (*Plan B* disjoint corridor summary), while storing full polyline coordinates in `routes_history` for the dashboard.
-* **Run Engine & Data Builder Test Suites:**
-  ```bash
-  cargo test --manifest-path engine/Cargo.toml
-  python3 -m unittest -v scripts/test_warsaw_engine.py
-  ```
+### 5. Run the Full-Stack Verification Suite
+```bash
+bash scripts/verify_all.sh
+# Runs: Rust unit & routing tests (34), Go dashboard & race/Black Box tests,
+# Warsaw OSM/MCP/ACP integration tests (12), Python ACP/Whisper smoke tests (22),
+# and cross-language WAL concurrency & adversarial tests (7).
+```
 
 ---
 
-## 4. Shared SQLite Schema (`data/crisis.db`)
+## 4. Architecture & Shared Contract
 
-All components share one SQLite database configured with `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;`:
+```text
+JetBrains IDE (Air) ── ACP (stdio JSON-RPC) ──┐
+                                              ▼
+Offline Browser UI ── HTTP/NDJSON/SSE ──> dashboard/ (Go binary, :8080)
+  (HTML5 Canvas,                              │  ├── agent_bridge.go (ACP stdio)
+   zero CDN, local                            │  ├── reads SQLite WAL + GeoJSON
+   Inter font)                                ▼  └── /api/health, /api/backup/db,
+                                       agent/acp_agent.py (Python + Ollama)
+                                              │  ├── local Whisper voice (voice.py)
+                                              │  ├── routing & citation guards
+                                              │  └── ACP session/request_permission
+                                              ▼ (MCP over stdio)
+                                       engine/ (Rust release binary)
+                                              │  ├── petgraph Dijkstra (<2 ms)
+                                              │  ├── multi-source EMS impact
+                                              │  ├── Tesseract OCR + Ollama VLM
+                                              │  └── SHA-256 Black Box + backups
+                                              ▼
+                                       data/crisis.db (SQLite WAL + FTS5 + R-Tree)
+```
 
+### Exposed Rust MCP Tools (12 Tools + Dashboard CLI)
+* **Localization:** `geocode`, `locate_by_clues`, `analyze_photo`
+* **Hazards & Governance:** `check_conflicts`, `add_blockade`, `impact_preview` (read-only EMS preview before permission), `clear_blockade`, `resolve_conflict`, `list_blockades`
+* **Routing:** `route` (primary + disjoint *Plan B*), `find_nearest`
+* **Integrity:** `verify_blackbox`
+* **Dashboard CLI-only:** `ambulance_coverage` (served at `GET /api/ambulance-coverage`)
+
+### Shared SQLite Schema (`data/crisis.db`, WAL + `busy_timeout=5000` + `foreign_keys=ON`)
 * `reports(id, raw_text, source_tier, street_norm, cross_street_norm, hazard_type, severity, confidence, created_at)`
-* `blockades(id, edge_ids_json, street_name, hazard_type, radius_m, blocks_foot, blocks_vehicle, status, report_ids_json, confirmed_count, updated_at)` — `status` ∈ `{'unverified', 'confirmed', 'conflict', 'cleared'}`
+* `blockades(id, edge_ids_json, street_name, hazard_type, radius_m, blocks_foot, blocks_vehicle, status, report_ids_json, confirmed_count, updated_at)`
 * `pois(id, osm_id, name, category, street, lat, lon)` + virtual tables `pois_fts` (FTS5) and `pois_rtree` (R-Tree)
 * `routes_history(id, from_label, to_label, mode, coords_json, instructions_md, avoided_blockade_ids_json, created_at)`
 * `audit_log(id, timestamp, actor, action, params_json, result_summary, prev_hash, entry_hash)` — SHA-256 hash-chained Black Box
 
 ---
 
-## 5. Team Task Division (3-Person Parallel Plan)
-
-### Misha — Python ACP Agent Core & LLM Orchestration (`agent/`)
-1. **Milestone 1 (Core ACP):** Set up `agent/acp_agent.py` using `agent-client-protocol` over `stdio` + verify it launches and chats inside **JetBrains IDE (Air)** via `~/.jetbrains/acp.json`.
-2. **Milestone 2 (Tool Loop & Permissions):** Build the Ollama tool-calling loop (`OLLAMA_HOST` configurable) wiring up `locate_by_clues`, `geocode`, `add_blockade`, `check_conflicts`, `route`, and `find_nearest`. Implement **ACP `session/request_permission`** before closing major arterial roads or resolving conflicts.
-3. **Milestone 3 (Polish NLP & Citations):** Tune system prompts so the agent normalizes Polish street names, refuses to guess when ambiguous, and cites exact `[Blokada #id / Raport #id / OSM POI #id]` on every response.
-
-### Tsimur — Rust Geo/Routing Engine, Photo/OCR & Integration (`engine/` & `scripts/`)
-1. **Milestone 1 (Offline Warsaw Data + Rust Scaffold):** Run `scripts/build_warsaw_data.py` once to export `data/warsaw_graph.json`, `data/warsaw_roads.geojson`, and seed SQLite `pois` + `pois_fts` + `pois_rtree`. Initialize the Rust crate (`engine/Cargo.toml`) with `rusqlite` (bundled FTS5 + R-Tree), `petgraph`, `strsim`, `sha2`, and `serde`.
-2. **Milestone 2 (Fast Core Tools in Rust):** Implement and expose via MCP over `stdio` (keeping the Warsaw graph in memory):
-   * `geocode(street, cross_street)` with Polish fuzzy matching (`strsim`).
-   * `locate_by_clues(text_clues, landmark_types)` using SQLite FTS5 + R-Tree 120 m spatial co-occurrence.
-   * `analyze_photo(image_path)` — fast local OCR (`tesseract` / `rapidocr`) first, Ollama VLM fallback only if no text found.
-   * `route(from_node, to_node, mode)` (`petgraph` Dijkstra <2 ms avoiding active blockades + hazard radius) + `enrich_route_with_landmarks()` + `find_nearest(category)`.
-3. **Milestone 3 (Resilience & Integration):** Implement the **SHA-256 hash-chained Black Box logger** (`audit_log`), automatic pre-write SQLite snapshots (`data/backups/`), and lead end-to-end testing in JetBrains Air.
-
-### Andrii — Go Live Offline Tactical Map Dashboard (`dashboard/`)
-1. **Milestone 1 (Zero-Internet Map):** Build a single Go binary serving `http://localhost:8080` (and LAN IP for local Wi-Fi hotspot phone demo) that renders `data/warsaw_roads.geojson` completely offline (no external map tiles or CDNs!).
-2. **Milestone 2 (Live SQLite State Overlay):** Poll/SSE-stream from `data/crisis.db` (WAL mode) to draw:
-   * **Red lines/zones:** Confirmed blockades (with hazard icon & report citations on click).
-   * **Yellow markers:** Unverified rumors / active conflicts.
-   * **Green line:** Latest calculated detour route + landmark pins.
-3. **Milestone 3 (Black Box & Mobile Panel):** Add a live sidebar showing the **Black Box audit log** (with hash-chain verification badge) and a simple mobile-friendly view for reporting a hazard or uploading a photo over local Wi-Fi.
-
----
-
-## 6. Target Repo Structure
+## 5. Repository Structure
 
 ```text
 KERNES-AGENT-AI/
-├── README.md                  # Project overview, dataset docs, team plan
-├── AGENTS.md                  # Strict rules for coding agents & runtime AI
-├── agent/                     # Misha: Python ACP server & Ollama tool loop
-│   ├── acp_agent.py
-│   └── prompts.py
-├── engine/                    # Tsimur: Rust MCP server (petgraph, rusqlite, Black Box)
-│   ├── Cargo.toml
+├── README.md                         # Project documentation, dataset docs, quickstart
+├── AGENTS.md                         # Engineering & runtime safety rules
+├── agent/                            # Misha: Python ACP server, Ollama loop, Whisper voice
+│   ├── acp_agent.py                  # ACP stdio server, routing/citation guards, HITL gate
+│   ├── engine.py                     # MCP stdio client to Rust crisis-engine
+│   ├── prompts.py                    # Crisis-grade Polish/English system prompt
+│   ├── voice.py                      # Offline faster-whisper transcription
+│   ├── acp.example.json              # Ready-to-use JetBrains Air ACP config
+│   └── tests/                        # 22 ACP, permission, voice & guard unit tests
+├── engine/                           # Tsimur: Rust MCP/CLI geo & routing engine
 │   └── src/
-│       ├── main.rs            # MCP stdio / CLI entrypoint (loads graph once)
-│       ├── db.rs              # Shared SQLite WAL + schema + SHA-256 Black Box
-│       ├── polish.rs          # Polish declension folding + geo/bearing math
-│       ├── locator.rs         # FTS5 + R-Tree spatial triangulation + photo OCR/VLM
-│       └── router.rs          # In-memory Warsaw petgraph Dijkstra + landmarks
-├── dashboard/                 # Andrii: Go offline tactical map & Black Box UI
-│   ├── main.go
-│   └── static/                # 100% local HTML/JS/CSS (NO external CDNs)
+│       ├── main.rs                   # MCP stdio / CLI entrypoint (loads graph once)
+│       ├── db.rs                     # SQLite WAL, FTS5, R-Tree, SHA-256 Black Box, backups
+│       ├── router.rs                 # In-memory petgraph Dijkstra, Plan B, landmark enricher
+│       ├── impact.rs                 # Multi-source hospital Dijkstra (Dojazd karetek)
+│       ├── locator.rs                # Spatial triangulation + Tesseract OCR + Ollama VLM
+│       └── polish.rs                 # Polish declension folding & geo math
+├── dashboard/                        # Andrii: Go offline tactical map & ACP web bridge
+│   ├── main.go, server.go, config.go # HTTP server, CSRF protection, static asset serving
+│   ├── agent_bridge.go               # Persistent ACP stdio bridge for browser chat & HITL
+│   ├── state.go, handlers_actions.go # Live SSE state, routing, reports, photo & EMS APIs
+│   ├── blackbox.go, backup.go        # Audit verification/export & VACUUM INTO DB backup
+│   ├── health.go, demo.go, db.go     # Local Ollama health probe & demo scenario replay
+│   └── static/                       # 100% offline HTML5 Canvas UI + local InterVariable.woff2
+├── docs/
+│   └── OFFLINE_SYNC_ARCHITECTURE.md  # Spec for peer-to-peer BLE/hotspot hazard sync
 ├── scripts/
-│   ├── build_warsaw_data.py   # One-time OSM download & SQLite WAL builder for Warsaw
-│   └── test_warsaw_engine.py  # Unit & end-to-end MCP stdio reliability test suite
-└── data/                      # Git-ignored large artifacts + demo fixtures
-    ├── demo_reports.json
-    └── backups/
+│   ├── build_warsaw_data.py          # One-time OSM export & SQLite WAL seeder
+│   ├── setup_jetbrains.py            # Helper to generate ~/.jetbrains/acp.json
+│   ├── verify_all.sh                 # Full-stack 5-suite reliability runner
+│   ├── test_warsaw_engine.py         # Warsaw OSM/MCP/ACP integration tests
+│   └── test_brutal_reliability.py    # Cross-language Black Box, WAL & adversarial tests
+├── screenshots/                      # Live dashboard screenshots & demo video
+└── data/                             # Local demo_reports.json + git-ignored runtime DB/graph
 ```
-
----
-
-## 7. 5-Minute Final Demo Script
-
-1. **Act 1 — Lost Without GPS (1 min):** Upload a photo of a Warsaw street/landmark (or describe surroundings) in JetBrains Air → `rapidocr` + R-Tree triangulates the exact intersection → operator confirms.
-2. **Act 2 — Landmark Route + Live Map (1 min):** Ask for the safest route to the nearest hospital → Dijkstra computes a real route, enriches every turn with real Warsaw landmarks, and lights up **green** on the offline Go map.
-3. **Act 3 — Dynamic Fire Blockade + ACP Permission (2 min):** Report a chaotic Polish fire message on the route → agent detects a major road closure, pauses via **ACP `session/request_permission`**, operator clicks **Approve** → road turns **red** on the map, route recalculates instantly, and Black Box hash chain updates live.
-4. **Act 4 — Proof of Offline Autonomy (1 min):** Show Wi-Fi off, cite exact report/POI IDs, and show the Black Box audit log & auto-backup.
