@@ -296,6 +296,7 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                     "analyze_photo",
                     "check_conflicts",
                     "add_blockade",
+                    "impact_preview",
                     "clear_blockade",
                     "resolve_conflict",
                     "route",
@@ -502,7 +503,7 @@ class TestRustMcpEngineReliability(unittest.TestCase):
             check=True,
         )
         tools = json.loads(list_proc.stdout)
-        self.assertEqual(len(tools), 11)
+        self.assertEqual(len(tools), 12)
 
         verify_proc = subprocess.run(
             [str(ENGINE_BINARY), "verify-blackbox"],

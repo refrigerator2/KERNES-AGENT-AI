@@ -170,16 +170,16 @@ class Ollama:
 
     async def chat(self, messages, tools):
         try:
-            response = await self.http.post(
-                "api/chat",
-                json={
-                    "model": self.model,
-                    "messages": messages,
-                    "tools": tools,
-                    "stream": False,
-                    "options": {"temperature": 0},
-                },
-            )
+            payload = {
+                "model": self.model,
+                "messages": messages,
+                "tools": tools,
+                "stream": False,
+                "options": {"temperature": 0, "num_ctx": 8192},
+            }
+            if "qwen3" in self.model.lower():
+                payload["think"] = False
+            response = await self.http.post("api/chat", json=payload)
             response.raise_for_status()
             message = response.json()["message"]
             if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -380,9 +380,11 @@ class CrisisAgent:
             messages.extend(photo_messages)
         if session.start and not (photo is not None and located):
             # A place found in an earlier message is still where they are; only this message names a target.
-            messages += await self.pin_start(
+            pinned = await self.pin_start(
                 session_id, session.start, [text], tools, photo, attempted_writes, called_tools,
             )
+            photo_messages += pinned
+            messages.extend(pinned)
         # The destination is often asked for turns before the user says where they are.
         asked_for_route = any(
             requires_routing_tool(message["content"])
@@ -390,7 +392,12 @@ class CrisisAgent:
         )
         needs_routing = asked_for_route and ("route" in tools or "find_nearest" in tools)
         location_retried = False
-        round_definitions = None
+        round_definitions = (
+            [tool_def for tool_def in definitions if tool_def["function"]["name"] == "locate_by_clues"]
+            if (not session.start and photo is None and needs_routing
+                and "locate_by_clues" in tools and DESCRIBES_SURROUNDINGS.search(text))
+            else None
+        )
         for round_number in range(MAX_TOOL_ROUNDS + 1):
             message = await self.model.chat(messages, round_definitions or definitions)
             round_definitions = None
@@ -402,8 +409,8 @@ class CrisisAgent:
                 ):
                     location_retried = True
                     messages = [*messages, message, {"role": "user", "content": (
-                        f"Moje położenie jest już ustalone: {session.start[0]}. Nie pytaj o nie, "
-                        "odpowiedz na moją wiadomość."
+                        f'Moje położenie jest już ustalone: {session.start[0]} (użyj from="{session.start[1]}"). '
+                        "Nie pytaj o nie, wywołaj teraz narzędzie `route` lub odpowiedz na moją wiadomość."
                     )}]
                     continue
                 if (
@@ -423,11 +430,17 @@ class CrisisAgent:
                     ]
                     continue
                 if (
-                    needs_routing and not (called_tools & {"route", "find_nearest"})
+                    needs_routing
+                    and not (called_tools & {"route", "find_nearest", *WRITE_TOOLS, "list_blockades", "verify_blackbox"})
                     and looks_like_directions(message.get("content", ""))
                 ):
                     if not routing_guard_retried and round_number < MAX_TOOL_ROUNDS:
                         routing_guard_retried = True
+                        start_hint = (
+                            f' Punkt startowy użytkownika to {session.start[0]} — wywołaj `route` z from="{session.start[1]}".'
+                            if session.start else
+                            " Jeśli nie znasz punktu startowego, najpierw wywołaj `locate_by_clues` z opisu otoczenia."
+                        )
                         messages = [
                             {"role": "system", "content": SYSTEM_PROMPT},
                             *session.messages,  # the destination may have been named in an earlier turn
@@ -437,8 +450,7 @@ class CrisisAgent:
                                 "role": "user",
                                 "content": (
                                     "BŁĄD BEZPIECZEŃSTWA: Musisz wywołać narzędzie `route` lub `find_nearest` "
-                                    "(NIE pisz tekstu trasy bez wywołania narzędzia). Jeśli nie znasz punktu "
-                                    "startowego, najpierw wywołaj `locate_by_clues` z opisu otoczenia."
+                                    f"(NIE pisz tekstu trasy bez wywołania narzędzia).{start_hint}"
                                 ),
                             },
                         ]
@@ -466,6 +478,7 @@ class CrisisAgent:
             if round_number == MAX_TOOL_ROUNDS or len(calls) > MAX_CALLS_PER_ROUND:
                 break
             messages.append(message)
+            deferred = []
             for call in calls:
                 function = call["function"]
                 name, arguments = function["name"], function["arguments"]
@@ -473,9 +486,12 @@ class CrisisAgent:
                 content = await self.execute(session_id, name, arguments, tools, photo, attempted_writes)
                 messages.append({"role": "tool", "tool_name": name, "content": content})
                 if name == "locate_by_clues":
-                    messages += await self.start_from(
+                    deferred += await self.start_from(
                         session_id, session, content, user_texts, tools, photo, attempted_writes, called_tools,
                     )
+            if deferred:
+                photo_messages += deferred
+                messages.extend(deferred)
         await self.say(session_id, "Osiągnięto limit wywołań narzędzi. / The tool-call limit was reached.")
         return PromptResponse(stop_reason="end_turn")
 

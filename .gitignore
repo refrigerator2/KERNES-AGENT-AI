@@ -21,3 +21,4 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .idea/
+jury_and_test_report.md

@@ -196,6 +196,7 @@ func (b *agentBridge) readLoop(proc *agentProcess, stdout io.Reader) {
 			if json.Unmarshal(msg.ID, &id) == nil {
 				b.mu.Lock()
 				reply := b.pending[id]
+				delete(b.pending, id) // remove under lock so a duplicate reply cannot block readLoop
 				b.mu.Unlock()
 				if reply != nil {
 					reply <- msg
@@ -303,12 +304,22 @@ func (b *agentBridge) handlePermission(proc *agentProcess, msg rpcMessage) {
 		if len(impact) > 0 {
 			event["impact"] = strings.Join(impact, "\n")
 		}
-		b.emit(request.SessionID, event)
+		// Deliver permission prompts with a blocking select so a full stream buffer never hides an approval dialog.
+		delivered := false
 		select {
-		case allowed = <-answer:
+		case listener.events <- event:
+			delivered = true
 		case <-listener.stop:
 		case <-proc.done:
 		case <-time.After(agentPermissionWindow):
+		}
+		if delivered {
+			select {
+			case allowed = <-answer:
+			case <-listener.stop:
+			case <-proc.done:
+			case <-time.After(agentPermissionWindow):
+			}
 		}
 		b.mu.Lock()
 		delete(b.permissions, token)

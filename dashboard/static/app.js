@@ -1294,36 +1294,42 @@
   }
 
   async function initData() {
-    // One request per map category: the unfiltered /api/pois stops at 200 rows, which left most of the map empty.
-    const [roadsResp, ...poiResps] = await Promise.all([
-      fetch("/api/roads"),
-      ...POI_CATEGORIES.map((category) => fetch(`/api/pois?category=${category}&limit=2000`)),
-    ]);
-    if (roadsResp.ok) {
-      const geo = await roadsResp.json();
-      state.roads = geo.features || [];
-      state.roadsByEdgeId.clear();
-      let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
-      for (const feat of state.roads) {
-        if (feat.properties?.edge_id) state.roadsByEdgeId.set(feat.properties.edge_id, feat);
-        for (const c of feat.geometry?.coordinates || []) {
-          if (c[1] < minLat) minLat = c[1];
-          if (c[1] > maxLat) maxLat = c[1];
-          if (c[0] < minLon) minLon = c[0];
-          if (c[0] > maxLon) maxLon = c[0];
+    try {
+      // One request per map category: the unfiltered /api/pois stops at 200 rows, which left most of the map empty.
+      const [roadsResp, ...poiResps] = await Promise.all([
+        fetch("/api/roads"),
+        ...POI_CATEGORIES.map((category) => fetch(`/api/pois?category=${category}&limit=2000`)),
+      ]);
+      if (roadsResp.ok) {
+        const geo = await roadsResp.json();
+        state.roads = geo.features || [];
+        state.roadsByEdgeId.clear();
+        let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+        for (const feat of state.roads) {
+          if (feat.properties?.edge_id) state.roadsByEdgeId.set(feat.properties.edge_id, feat);
+          for (const c of feat.geometry?.coordinates || []) {
+            if (c[1] < minLat) minLat = c[1];
+            if (c[1] > maxLat) maxLat = c[1];
+            if (c[0] < minLon) minLon = c[0];
+            if (c[0] > maxLon) maxLon = c[0];
+          }
         }
+        if (state.roads.length) state.dataBounds = { minLat, maxLat, minLon, maxLon };
+        state.streetChains = buildStreetChains(state.roads);
       }
-      if (state.roads.length) state.dataBounds = { minLat, maxLat, minLon, maxLon };
-      state.streetChains = buildStreetChains(state.roads);
+      state.pois = [];
+      for (const resp of poiResps) {
+        if (resp.ok) state.pois.push(...((await resp.json()).pois || []));
+      }
+      fillDestinationSuggestions();
+      await refreshState();
+      noteNewRoute();
+      refreshHealth(); // update POI count immediately instead of waiting 15s for the next poll
+    } catch (_) {
+      setConnection(false, "Brak połączenia z serwerem mapy");
+    } finally {
+      connectSSE();
     }
-    state.pois = [];
-    for (const resp of poiResps) {
-      if (resp.ok) state.pois.push(...((await resp.json()).pois || []));
-    }
-    fillDestinationSuggestions();
-    await refreshState();
-    noteNewRoute();
-    connectSSE();
   }
 
   function setConnection(ok, text) {
@@ -1497,6 +1503,8 @@
         $("report-text").value = "";
       }
       await refreshState();
+    } catch (_) {
+      feedback.textContent = "Serwer mapy nie odpowiada. Spróbuj ponownie.";
     } finally {
       button.disabled = false;
       button.classList.remove("loading");
@@ -1794,6 +1802,7 @@
     if (photo) {
       const img = document.createElement("img");
       img.src = URL.createObjectURL(photo);
+      img.onload = () => URL.revokeObjectURL(img.src);
       img.alt = "Wysłane zdjęcie";
       mine.append(img);
     }
@@ -1849,6 +1858,7 @@
             tool.el.classList.toggle("failed", event.status === "failed");
             if (event.status === "completed") showToolResultOnMap(tool.name, event.output);
           } else if (event.type === "permission") {
+            if (!answer.textContent) answer.remove(); else answer.classList.remove("typing");
             permissionCard(event);
             answer = chatBubble("agent typing", ""); // the answer continues after the operator decides
           } else if (event.type === "error") {
@@ -2070,6 +2080,7 @@
       $("route-to").select();
     } else if (e.key === "Escape") {
       layersPopover.classList.remove("open");
+      $("layers-btn").setAttribute("aria-expanded", "false");
     }
   });
 

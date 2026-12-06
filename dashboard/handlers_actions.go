@@ -118,6 +118,7 @@ func (server *DashboardServer) handlePhotoUpload(writer http.ResponseWriter, req
 		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid multipart upload: " + err.Error()})
 		return
 	}
+	defer request.MultipartForm.RemoveAll()
 
 	file, _, err := request.FormFile("photo")
 	if err != nil {

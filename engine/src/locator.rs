@@ -557,8 +557,8 @@ fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<Stri
 /// reliably, so a pick only counts when its object is seen.
 const ICONIC_LANDMARKS: &[(&str, &str, &str)] = &[
     ("Stadion Narodowy", "Stadion Narodowy", "stadium"),
-    ("Stadion Legii", "Legia-Stadion", "stadium"),
-    ("Pałac Kultury i Nauki", "Pałac Kultury i Nauki", "tower"),
+    ("Stadion Legii", "Legia Stadion", "stadium"),
+    ("Pałac Kultury i Nauki", "Pałac Kultury", "tower"),
     ("Zamek Królewski", "Zamek Królewski", "castle"),
     // No bridges: the VLM cannot tell them apart, and a wrong bridge is kilometres off.
 ];
@@ -657,7 +657,7 @@ fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<Strin
     .collect();
 
     let mut text_clues = read.texts;
-    if !landmark_types.is_empty() {
+    if seen.stadium || seen.tower_with_spire || seen.castle {
         let names: Vec<String> = ICONIC_LANDMARKS.iter().map(|(name, _, _)| format!("\"{name}\"")).collect();
         let pick: VlmLandmark = serde_json::from_str(&ask(&format!(
             "Which famous Warsaw landmark is clearly visible in this photo? \
@@ -665,8 +665,10 @@ fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<Strin
             names.join(", ")
         ))?)
         .unwrap_or_default();
+        let picked_folded = pick.landmark.as_deref().map(fold_polish_ascii);
         let confirmed = ICONIC_LANDMARKS.iter().find(|(name, _, object)| {
-            pick.landmark.as_deref() == Some(*name) && landmark_types.iter().any(|seen| seen == object)
+            picked_folded.as_deref() == Some(fold_polish_ascii(name).as_str())
+                && landmark_types.iter().any(|seen| seen == object)
         });
         if let Some((_, search_clue, _)) = confirmed {
             text_clues.insert(0, search_clue.to_string());
