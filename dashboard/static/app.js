@@ -413,7 +413,12 @@
     modeBadge.textContent = modeLabel;
     modeBadge.className = `nk-badge nk-mono ${routeData.mode === "foot" ? "nk-badge-route" : "nk-badge-planb"}`;
 
-    document.getElementById("route-endpoints").textContent = `${routeData.from || ""} → ${routeData.to || ""}`;
+    const fromLabel = typeof routeData.from === "object" && routeData.from ? routeData.from.label || "" : routeData.from || "";
+    const toLabel =
+      typeof routeData.to === "object" && routeData.to
+        ? routeData.to.label || routeData.to.name || ""
+        : routeData.nearest_poi?.name || routeData.to || "";
+    document.getElementById("route-endpoints").textContent = `${fromLabel} → ${toLabel}`;
 
     const alertEl = document.getElementById("route-alert");
     const avoided = routeData.avoided_blockades || [];
@@ -443,7 +448,8 @@
     lines.forEach((line, index) => {
       const li = document.createElement("li");
       li.className = "nk-step-item";
-      li.innerHTML = `<span class="nk-step-num nk-mono">${String(index + 1).padStart(2, "0")}</span><span>${escapeHtml(line)}</span>`;
+      const formatted = escapeHtml(line).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      li.innerHTML = `<span class="nk-step-num nk-mono">${String(index + 1).padStart(2, "0")}</span><span>${formatted}</span>`;
       stepsEl.appendChild(li);
     });
   }
@@ -571,9 +577,13 @@
       }),
     });
     const result = await resp.json();
-    feedback.textContent = resp.ok
-      ? `Zapisano meldunek (${result.status || result.blockade?.status || "ok"}).`
-      : `Błąd: ${result.error || "nieznany"}`;
+    if (!resp.ok || result.error) {
+      feedback.textContent = `Błąd: ${result.error || "nieznany"}`;
+    } else if (result.permission_required || result.saved === false) {
+      feedback.textContent = `⚠️ Wymaga zatwierdzenia operatora ACP: ${result.reason || "Główna arteria wymaga potwierdzenia w JetBrains Air."}`;
+    } else {
+      feedback.textContent = `Zapisano meldunek (${result.blockade?.status || "confirmed"}, Blokada #${result.blockade?.id || "?"}).`;
+    }
     await refreshState();
   });
 
