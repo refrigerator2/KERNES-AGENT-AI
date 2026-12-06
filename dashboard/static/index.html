@@ -1,220 +1,237 @@
 <!DOCTYPE html>
-<html lang="pl" data-theme="dark">
+<html lang="pl" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nawigator Kryzysowy — Offline Warsaw Command</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Nawigator Kryzysowy — Warszawa offline</title>
+  <link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <canvas id="map-canvas" aria-label="Offline mapa Warszawy"></canvas>
+  <canvas id="map-canvas" aria-label="Mapa Warszawy offline"></canvas>
 
-  <!-- Floating Top-Center Command Bar (Cmd/Ctrl+K) -->
-  <button id="command-trigger" class="nk-command-trigger nk-ai-glow-border" type="button" title="Szukaj szpitala, schronu, apteki (Cmd/Ctrl+K)">
-    <span>Szukaj obiektu lub celu w Warszawie…</span>
-    <span class="nk-kbd nk-mono">⌘K</span>
-  </button>
-
-  <!-- Floating Top-Right Status Pill + Dark/Light Theme Toggle -->
-  <div class="nk-top-right">
-    <div id="status-pill" class="nk-status-pill nk-glass-panel nk-mono">
-      <span id="status-dot" class="nk-dot-ok"></span>
-      <span id="status-text">OFFLINE · OSM · SHA-256 ✓</span>
+  <!-- Map controls (right edge) -->
+  <div class="map-controls">
+    <div class="control-group">
+      <button id="zoom-in-btn" class="map-btn" type="button" aria-label="Przybliż">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
+      <button id="zoom-out-btn" class="map-btn" type="button" aria-label="Oddal">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
+      </button>
     </div>
-    <button id="theme-toggle" class="nk-icon-btn" type="button" title="Przełącz motyw: V4 Islands Dark / V3 PyCharm Light">☀</button>
+    <button id="locate-btn" class="map-btn solo" type="button" aria-label="Pokaż całą trasę lub centrum">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="1.6" class="fill" /></svg>
+    </button>
+    <button id="layers-btn" class="map-btn solo" type="button" aria-label="Warstwy mapy" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z" /><path d="m2.5 12.5 9.5 5 9.5-5" /><path d="m2.5 17 9.5 5 9.5-5" /></svg>
+    </button>
+    <button id="theme-toggle" class="map-btn solo" type="button" aria-label="Tryb ciemny">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
+    </button>
+
+    <div id="layers-popover" class="layers-popover" role="dialog" aria-label="Warstwy mapy">
+      <label class="toggle-row"><span>Blokady dróg</span><input type="checkbox" id="layer-blockades" checked /></label>
+      <label class="toggle-row"><span>Strefa ostrożności wokół zagrożeń</span><input type="checkbox" id="layer-buffer" checked /></label>
+      <label class="toggle-row"><span>Niepotwierdzone zgłoszenia</span><input type="checkbox" id="layer-unverified" checked /></label>
+      <label class="toggle-row"><span>Trasa zapasowa</span><input type="checkbox" id="layer-planb" checked /></label>
+      <label class="toggle-row"><span>Szpitale, apteki, metro, schrony</span><input type="checkbox" id="layer-pois" checked /></label>
+      <label class="toggle-row"><span>Dojazd karetek</span><input type="checkbox" id="layer-ambulance" /></label>
+    </div>
   </div>
 
-  <!-- Stacked Right Map Controls -->
-  <div class="nk-map-controls">
-    <button id="layers-btn" class="nk-icon-btn" type="button" title="Warstwy mapy">☰</button>
-    <button id="locate-btn" class="nk-icon-btn" type="button" title="Wycentruj Warszawę">◎</button>
-    <button id="zoom-in-btn" class="nk-icon-btn nk-mono" type="button" title="Powiększ">+</button>
-    <button id="zoom-out-btn" class="nk-icon-btn nk-mono" type="button" title="Pomniejsz">−</button>
-  </div>
+  <div id="ambulance-legend" class="map-legend" role="note" aria-live="polite" hidden></div>
 
-  <!-- Map Layers Popover -->
-  <div id="layers-popover" class="nk-layers-popover nk-glass-panel">
-    <div class="nk-card-title">Warstwy mapy</div>
-    <label class="nk-toggle-row">
-      <span>Potwierdzone blokady</span>
-      <input type="checkbox" id="layer-blockades" checked />
-    </label>
-    <label class="nk-toggle-row">
-      <span>Soft Danger Buffer (1×..2×)</span>
-      <input type="checkbox" id="layer-buffer" checked />
-    </label>
-    <label class="nk-toggle-row">
-      <span>Korytarz zapasowy (Plan B)</span>
-      <input type="checkbox" id="layer-planb" checked />
-    </label>
-    <label class="nk-toggle-row">
-      <span>Niepotwierdzone / konflikty</span>
-      <input type="checkbox" id="layer-unverified" checked />
-    </label>
-    <label class="nk-toggle-row">
-      <span>Schrony, szpitale, apteki</span>
-      <input type="checkbox" id="layer-pois" checked />
-    </label>
-  </div>
+  <!-- Main floating panel (bottom sheet on phones) -->
+  <aside id="panel" class="panel">
+    <button id="sheet-handle" class="sheet-handle" type="button" aria-label="Rozwiń lub zwiń panel"></button>
 
-  <!-- Floating Left Glass Sidebar (400px Desktop / Bottom Sheet Mobile) -->
-  <aside id="sidebar" class="nk-sidebar nk-glass-panel">
-    <div id="sheet-handle" class="nk-sheet-handle" title="Rozwiń / zwiń panel"></div>
-    <header class="nk-brand-header">
-      <div class="nk-brand-left">
-        <div class="nk-brand-icon nk-mono">NK</div>
-        <div>
-          <h1 class="nk-brand-title">Nawigator Kryzysowy</h1>
-          <div class="nk-brand-sub nk-mono">Warszawa · Offline · Zero CDN</div>
-        </div>
+    <header class="panel-head">
+      <div class="brand-text">
+        <h1>Nawigator Kryzysowy</h1>
+        <p id="offline-status" class="status-line">Działa bez internetu</p>
       </div>
-      <span id="sse-badge" class="nk-badge nk-badge-route nk-mono">LIVE</span>
     </header>
 
-    <nav class="nk-tabs" role="tablist">
-      <button class="nk-tab active" data-tab="route" type="button">Trasa</button>
-      <button class="nk-tab" data-tab="reports" type="button">Zgłoszenia</button>
-      <button class="nk-tab" data-tab="ocr" type="button">Foto OCR</button>
-      <button class="nk-tab" data-tab="blackbox" type="button">Black Box</button>
-    </nav>
+    <div class="panel-body">
+      <!-- Chat with the offline agent -->
+      <section id="view-chat" class="view active" aria-label="Asystent">
+        <div id="chat-log" class="chat-log" aria-live="polite">
+          <div class="msg agent">Opisz, co widzisz wokół siebie (ulice, sklepy, przystanki) albo napisz, dokąd chcesz dojść. Możesz też wysłać zdjęcie albo nagrać wiadomość głosową.</div>
+        </div>
+        <div id="chat-suggestions" class="chat-suggestions">
+          <button class="chip" type="button">Jak dojść z Ronda ONZ na Plac Zbawiciela?</button>
+          <button class="chip" type="button">Widzę Rotundę i wejście do metra Centrum. Gdzie jestem?</button>
+          <button class="chip" type="button">Gdzie jest najbliższy szpital od Placu Bankowego?</button>
+        </div>
+        <div id="chat-attachment" class="chat-attachment" hidden></div>
+        <form id="chat-form" class="chat-composer">
+          <label class="icon-btn" for="chat-photo" title="Dołącz zdjęcie">
+            <span class="sr-only">Dołącz zdjęcie</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4V8Z" /><circle cx="12" cy="13" r="3.5" /></svg>
+            <input id="chat-photo" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" hidden />
+          </label>
+          <textarea id="chat-input" rows="1" placeholder="Napisz, co widzisz…" aria-label="Wiadomość do asystenta"></textarea>
+          <button id="chat-mic" class="icon-btn" type="button" aria-pressed="false" title="Nagraj wiadomość głosową">
+            <span class="sr-only">Nagraj wiadomość głosową</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
+          </button>
+          <button id="chat-send" class="icon-btn send" type="submit" title="Wyślij">
+            <span class="sr-only">Wyślij</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
+          </button>
+        </form>
+      </section>
 
-    <div class="nk-sidebar-body">
-      <!-- TAB 01: TRASA + PLAN B -->
-      <section id="view-route" class="nk-panel-view active">
-        <div class="nk-card nk-gutter-route">
-          <div class="nk-card-title">
-            <span>Wyznacz bezpieczną trasę</span>
-            <span class="nk-mono">petgraph</span>
+      <!-- Route planner -->
+      <section id="view-route" class="view" aria-label="Trasa">
+        <div class="planner">
+          <div class="endpoints">
+            <div class="endpoint-rail" aria-hidden="true"><span class="rail-start"></span><span class="rail-line"></span><span class="rail-end"></span></div>
+            <div class="endpoint-fields">
+              <label class="field">
+                <span class="sr-only">Skąd</span>
+                <input id="route-from" type="text" value="Rondo ONZ" placeholder="Skąd? Ulica, skrzyżowanie, miejsce" data-suggest autocomplete="off" />
+              </label>
+              <label class="field">
+                <span class="sr-only">Dokąd</span>
+                <input id="route-to" type="text" value="Plac Zbawiciela" placeholder="Dokąd?" data-suggest autocomplete="off" />
+              </label>
+            </div>
+            <button id="swap-btn" class="swap-btn" type="button" aria-label="Zamień start i cel">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v15M8 4 4.5 7.5M8 4l3.5 3.5M16 20V5m0 15-3.5-3.5M16 20l3.5-3.5" /></svg>
+            </button>
           </div>
-          <div class="nk-mode-row">
-            <button class="nk-mode-btn active" data-mode="foot" type="button">Pieszo •••</button>
-            <button class="nk-mode-btn" data-mode="vehicle" type="button">Samochód ━━</button>
-            <button class="nk-mode-btn" data-mode="ambulance" type="button">Karetka ━━</button>
+
+          <div class="segmented" role="radiogroup" aria-label="Jak się poruszasz">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button class="mode-btn active" data-mode="foot" type="button" role="radio" aria-checked="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="13" cy="4.5" r="1.8" class="fill" /><path d="m10 21 2.2-6.5L9.5 12l1.5-5 3.5 2.5 3 1M12.2 14.5 15 21M11 7 7.5 9.5 6.5 13" /></svg>
+              Pieszo
+            </button>
+            <button class="mode-btn" data-mode="vehicle" type="button" role="radio" aria-checked="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3.5 16h17M5 11h14" /><circle cx="7.5" cy="16.5" r="1.8" /><circle cx="16.5" cy="16.5" r="1.8" /></svg>
+              Samochód
+            </button>
+            <button class="mode-btn" data-mode="ambulance" type="button" role="radio" aria-checked="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16V8h11v8M14 11h4l3 3v2M3 16h18" /><circle cx="7" cy="17" r="1.8" /><circle cx="17" cy="17" r="1.8" /><path d="M8.5 10v4M6.5 12h4" /></svg>
+              Karetka
+            </button>
           </div>
-          <input id="route-from" class="nk-input" type="text" value="Rondo ONZ" placeholder="Skąd (np. Rondo ONZ)" />
-          <input id="route-to" class="nk-input" type="text" value="Nowy Świat / Aleje Jerozolimskie" placeholder="Dokąd (np. Nowy Świat / Aleje Jerozolimskie)" />
-          <button id="route-submit" class="nk-cta-btn" type="button">Idź → Wyznacz trasę</button>
+
+          <button id="route-submit" class="primary-btn" type="button">Wyznacz trasę</button>
+
+          <div class="nearest">
+            <span class="nearest-label">albo najbliższy od miejsca startu</span>
+            <div class="nearest-chips">
+              <button class="chip" data-nearest="hospital" type="button"><i class="poi-dot" style="--c:#E5484D">H</i>Szpital</button>
+              <button class="chip" data-nearest="pharmacy" type="button"><i class="poi-dot" style="--c:#2F9E5B">+</i>Apteka</button>
+              <button class="chip" data-nearest="shelter" type="button"><i class="poi-dot" style="--c:#7C5CDB">⌂</i>Schron</button>
+              <button class="chip" data-nearest="police" type="button"><i class="poi-dot" style="--c:#2563EB">P</i>Policja</button>
+              <button class="chip" data-nearest="metro_station" type="button"><i class="poi-dot" style="--c:#D1202F">M</i>Metro</button>
+            </div>
+          </div>
+          <p id="route-error" class="inline-error" role="alert" hidden></p>
         </div>
 
-        <div id="route-result-card" class="nk-card nk-gutter-route" style="display:none;">
-          <div class="nk-route-hero">
-            <div id="route-metrics" class="nk-route-metrics nk-mono">—</div>
-            <span id="route-mode-badge" class="nk-badge nk-badge-route nk-mono">PIESZO</span>
+        <div id="route-result" class="route-result" hidden>
+          <div class="hero">
+            <div class="hero-top">
+              <div class="hero-time"><span id="route-time" class="hero-number">—</span><span id="route-time-unit" class="hero-unit">min</span></div>
+              <span id="route-mode-label" class="hero-mode">Pieszo</span>
+            </div>
+            <div id="route-meta" class="hero-meta"></div>
+            <div id="route-via" class="hero-via"></div>
           </div>
-          <div id="route-endpoints" class="nk-muted"></div>
-          <div id="route-alert" class="nk-alert-box" style="display:none;"></div>
-          <div id="route-planb" class="nk-planb-row" style="display:none;"></div>
-          <ol id="route-steps" class="nk-step-list"></ol>
-          <a id="route-print" class="nk-cta-btn" href="/route/latest/print" target="_blank" style="text-align:center;text-decoration:none;">🖨 Karta trasy do druku (działa bez ekranu)</a>
+          <div id="route-alert" class="notice danger" hidden></div>
+          <div id="route-planb" class="alt-route" hidden></div>
+          <ol id="route-steps" class="timeline" aria-label="Wskazówki krok po kroku"></ol>
         </div>
       </section>
 
-      <!-- TAB 02: ZGŁOSZENIA + BLOKADY -->
-      <section id="view-reports" class="nk-panel-view">
-        <div class="nk-card nk-gutter-danger">
-          <div class="nk-card-title">
-            <span>Zgłoś zagrożenie</span>
-            <span class="nk-mono">POST /api/report</span>
-          </div>
-          <div class="nk-chip-row" id="hazard-chips">
-            <button class="nk-chip active" data-hazard="fire" type="button">🔥 Pożar</button>
-            <button class="nk-chip" data-hazard="fallen_tree" type="button">🌳 Drzewo</button>
-            <button class="nk-chip" data-hazard="flood" type="button">🌊 Powódź</button>
-            <button class="nk-chip" data-hazard="downed_powerline" type="button">⚡ Prąd</button>
-          </div>
-          <input id="report-street" class="nk-input" type="text" placeholder="Ulica (np. Marszałkowska)" />
-          <input id="report-cross" class="nk-input" type="text" placeholder="Skrzyżowanie (opcjonalnie, np. Świętokrzyska)" />
-          <textarea id="report-text" class="nk-textarea" rows="2" placeholder="Opis sytuacji (opcjonalnie)…"></textarea>
-          <button id="report-submit" class="nk-cta-btn" type="button">Wyślij meldunek do silnika</button>
-          <div id="report-feedback" class="nk-muted"></div>
+      <!-- Hazard report -->
+      <section id="view-report" class="view" aria-label="Zgłoś zagrożenie">
+        <h2 class="view-title">Co się dzieje?</h2>
+        <div class="hazard-row" id="hazard-chips" role="radiogroup" aria-label="Rodzaj zagrożenia">
+          <button class="hazard active" data-hazard="fire" type="button" style="--c:#E5352B">Pożar</button>
+          <button class="hazard" data-hazard="fallen_tree" type="button" style="--c:#2F9E5B">Drzewo na drodze</button>
+          <button class="hazard" data-hazard="flood" type="button" style="--c:#1F4FD8">Zalanie</button>
+          <button class="hazard" data-hazard="downed_powerline" type="button" style="--c:#C98A00">Zerwana linia</button>
         </div>
+        <label class="field labeled"><span>Ulica</span><input id="report-street" type="text" placeholder="np. Marszałkowska" data-suggest autocomplete="off" /></label>
+        <label class="field labeled"><span>Przy skrzyżowaniu z (opcjonalnie)</span><input id="report-cross" type="text" placeholder="np. Świętokrzyska" data-suggest autocomplete="off" /></label>
+        <label class="field labeled"><span>Opis (opcjonalnie)</span><textarea id="report-text" rows="2" placeholder="Co widzisz?"></textarea></label>
+        <button id="report-submit" class="primary-btn danger" type="button">Zgłoś zagrożenie</button>
+        <p id="report-feedback" class="feedback" role="status"></p>
 
-        <div class="nk-card nk-gutter-planb">
-          <div class="nk-card-title">
-            <span>Symulator chaosu informacyjnego</span>
-            <span class="nk-mono">demo_reports.json</span>
-          </div>
-          <p class="nk-muted" style="margin:0;">
-            Odtwarza prawdziwe chaotyczne meldunki (duplikaty, sprzeczności, odmiana polska) przez silnik — z tą samą bramką zgody operatora.
-          </p>
-          <button id="demo-replay" class="nk-cta-btn" type="button">▶ Odtwórz meldunki kryzysowe</button>
-          <div id="demo-feed" style="display:flex;flex-direction:column;gap:6px;"></div>
-        </div>
+        <h2 class="view-title">Zamknięte drogi <span id="blockades-count" class="count">0</span></h2>
+        <div id="blockades-list" class="list"></div>
 
-        <div class="nk-card">
-          <div class="nk-card-title">
-            <span>Aktywne blokady i konflikty</span>
-            <span id="blockades-count" class="nk-mono">0</span>
-          </div>
-          <div id="blockades-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-        </div>
+        <details class="demo">
+          <summary>Pokaz: przykładowe zgłoszenia</summary>
+          <p class="hint">Wysyła do silnika serię prawdziwych, chaotycznych meldunków (powtórzenia, sprzeczności, odmiana nazw ulic). Mapa zapełnia się na żywo.</p>
+          <button id="demo-replay" class="secondary-btn" type="button">Odtwórz zgłoszenia</button>
+          <div id="demo-feed" class="list"></div>
+        </details>
       </section>
 
-      <!-- TAB 03: LOKALIZACJA BEZ GPS (FOTO OCR) -->
-      <section id="view-ocr" class="nk-panel-view">
-        <div class="nk-card nk-gutter-planb">
-          <div class="nk-card-title">
-            <span>Lokalizacja ze zdjęcia</span>
-            <span class="nk-mono">Tesseract + R-Tree</span>
-          </div>
-          <p class="nk-muted" style="margin:0;">
-            Zrób zdjęcie szyldu, przystanku lub tabliczki ulicy. Silnik uruchomi lokalny OCR CPU i wyznaczy okrąg triangulacji R-Tree na mapie bez GPS.
-          </p>
-          <input id="photo-input" class="nk-input" type="file" accept="image/png,image/jpeg,image/webp" />
-          <button id="photo-submit" class="nk-cta-btn" type="button">Analizuj zdjęcie offline</button>
-          <div id="photo-result" style="display:none;flex-direction:column;gap:8px;"></div>
-        </div>
+      <!-- Locate from a photo -->
+      <section id="view-photo" class="view" aria-label="Gdzie jestem">
+        <h2 class="view-title">Nie wiesz, gdzie jesteś?</h2>
+        <p class="hint">Zrób zdjęcie tabliczki z nazwą ulicy, szyldu albo przystanku. Rozpoznamy napis i pokażemy to miejsce na mapie.</p>
+        <label class="dropzone" for="photo-input">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4V8Z" /><circle cx="12" cy="13" r="3.5" /></svg>
+          <span id="photo-name">Wybierz zdjęcie</span>
+          <input id="photo-input" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" />
+        </label>
+        <button id="photo-submit" class="primary-btn" type="button" disabled>Znajdź mnie na mapie</button>
+        <div id="photo-result" class="list"></div>
       </section>
 
-      <!-- TAB 04: BLACK BOX (SHA-256) -->
-      <section id="view-blackbox" class="nk-panel-view">
-        <div id="blackbox-banner" class="nk-card nk-gutter-route">
-          <div class="nk-card-title">
-            <span>Integralność Czarnej Skrzynki</span>
-            <span id="bb-status-badge" class="nk-badge nk-badge-route nk-mono">VERIFY: PASS</span>
-          </div>
-          <div id="bb-summary" class="nk-mono" style="font-size:12px;">Łańcuch SHA-256: 0 wpisów</div>
-          <div id="bb-head" class="nk-hash-line nk-mono"></div>
-          <a id="bb-export" class="nk-cta-btn" href="/api/blackbox/export" download style="text-align:center;text-decoration:none;">⬇ Eksportuj Czarną Skrzynkę (JSON → pendrive)</a>
-          <a id="bb-backup" class="nk-cta-btn" href="/api/backup/db" download style="text-align:center;text-decoration:none;">⬇ Pełna kopia bazy SQLite (snapshot)</a>
+      <!-- Audit trail -->
+      <section id="view-log" class="view" aria-label="Rejestr">
+        <div id="bb-banner" class="notice ok">
+          <strong id="bb-status">Rejestr nienaruszony</strong>
+          <span id="bb-summary"></span>
         </div>
-
-        <div class="nk-card">
-          <div class="nk-card-title">
-            <span>Dziennik audit_log (SQLite WAL)</span>
-            <span id="audit-count" class="nk-mono">0</span>
-          </div>
-          <div id="audit-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div class="health" id="health-list"></div>
+        <div class="button-row">
+          <a id="bb-export" class="secondary-btn" href="/api/blackbox/export" download>Pobierz rejestr</a>
+          <a id="bb-backup" class="secondary-btn" href="/api/backup/db" download>Kopia bazy</a>
         </div>
+        <h2 class="view-title">Ostatnie działania <span id="audit-count" class="count">0</span></h2>
+        <div id="audit-list" class="list"></div>
+        <p id="bb-head" class="hash"></p>
       </section>
     </div>
+
+    <nav class="tabbar" role="tablist" aria-label="Sekcje">
+      <span class="tab-thumb" aria-hidden="true"></span>
+      <button class="tab active" data-tab="chat" type="button" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10H10l-4.5 3.5v-3.5H4v-10Z" /><path d="M8 9.5h8M8 12.5h5" /></svg>
+        Asystent
+      </button>
+      <button class="tab" data-tab="route" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="6" r="2.5" /><path d="M8.5 18H15a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h6.5" /></svg>
+        Trasa
+      </button>
+      <button class="tab" data-tab="report" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3Z" /><path d="M12 10v4.5" /><circle cx="12" cy="17.2" r="0.9" class="fill" /></svg>
+        Zgłoś
+      </button>
+      <button class="tab" data-tab="photo" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11Z" /><circle cx="12" cy="10" r="2.3" /></svg>
+        Gdzie jestem
+      </button>
+      <button class="tab" data-tab="log" type="button" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="m8.8 12 2.2 2.2 4.2-4.4" /></svg>
+        Rejestr
+      </button>
+    </nav>
   </aside>
 
-  <!-- Bottom JetBrains Mono Telemetry Bar -->
-  <footer class="nk-telemetry-bar nk-glass-panel nk-mono">
-    <span id="telemetry-left">[OFFLINE] ENGINE: <strong>petgraph</strong> · DB: <strong>SQLite WAL</strong> · POIs: <strong id="tel-pois">0</strong> · AI: <strong id="tel-ai">…</strong></span>
-    <span id="telemetry-right">BLACKBOX: <strong id="tel-bb">sha256: genesis ✓</strong></span>
-  </footer>
-
-  <!-- Command Bar Modal (Cmd/Ctrl+K) -->
-  <div id="command-modal" class="nk-modal-backdrop" role="dialog" aria-modal="true">
-    <div class="nk-modal nk-glass-panel nk-ai-glow-border">
-      <div class="nk-card-title">
-        <span>Szybkie wyszukiwanie kryzysowe (find_nearest)</span>
-        <span class="nk-kbd nk-mono">ESC</span>
-      </div>
-      <input id="command-input" class="nk-input" type="text" placeholder="Filtruj POI w Warszawie (np. Apteka, Metro, Szpital)…" />
-      <div class="nk-quick-grid">
-        <button class="nk-quick-btn nk-mono" data-nearest="hospital" type="button">SZPITAL</button>
-        <button class="nk-quick-btn nk-mono" data-nearest="pharmacy" type="button">APTEKA</button>
-        <button class="nk-quick-btn nk-mono" data-nearest="shelter" type="button">SCHRON</button>
-        <button class="nk-quick-btn nk-mono" data-nearest="police" type="button">POLICJA</button>
-        <button class="nk-quick-btn nk-mono" data-nearest="metro_station" type="button">METRO</button>
-      </div>
-      <div id="command-results" class="nk-search-results"></div>
-    </div>
-  </div>
+  <ul id="suggest-list" class="suggest" role="listbox" aria-label="Podpowiedzi miejsc" hidden></ul>
 
   <script src="/app.js"></script>
 </body>

@@ -10,7 +10,7 @@ func clearConfigEnv(t *testing.T) {
 	for _, key := range []string{
 		"CRISIS_DATA_DIR", "CRISIS_GRAPH_PATH", "WARSAW_GRAPH_PATH", "DASHBOARD_ADDR", "CRISIS_DB_PATH",
 		"WARSAW_ROADS_GEOJSON_PATH", "CRISIS_ENGINE_PATH", "DASHBOARD_STATIC_DIR", "CRISIS_DEMO_REPORTS_PATH",
-		"OLLAMA_HOST", "OLLAMA_MODEL",
+		"OLLAMA_HOST", "OLLAMA_MODEL", "CRISIS_AGENT_PYTHON", "CRISIS_AGENT_SCRIPT",
 	} {
 		t.Setenv(key, "")
 	}
@@ -36,6 +36,8 @@ func TestLoadConfigDefaultsFromRepoRoot(t *testing.T) {
 		DemoReportsPath:  filepath.Join(data, "demo_reports.json"),
 		OllamaHost:       "http://127.0.0.1:11434",
 		OllamaModel:      "qwen2.5:7b",
+		AgentPython:      filepath.Join(repo, "agent", ".venv", "bin", "python"),
+		AgentScript:      filepath.Join(repo, "agent", "acp_agent.py"),
 	}
 	if cfg != want {
 		t.Fatalf("unexpected defaults:\n got  %+v\n want %+v", cfg, want)

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -63,7 +65,51 @@ func (server *DashboardServer) handleReport(writer http.ResponseWriter, request 
 	}
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
-	_, _ = writer.Write(rawResult)
+	_, _ = writer.Write(server.withAmbulanceImpact(request, rawResult, engineArgs))
+}
+
+// withAmbulanceImpact adds the engine's read-only impact preview to a report that waits for the dispatcher,
+// so the dispatcher sees what the closure would do to ambulances. Any preview failure leaves the result as is.
+func (server *DashboardServer) withAmbulanceImpact(request *http.Request, rawResult []byte, engineArgs map[string]any) []byte {
+	var result map[string]json.RawMessage
+	if json.Unmarshal(rawResult, &result) != nil || string(result["permission_required"]) != "true" {
+		return rawResult
+	}
+	rawPreview, err := server.engineCall(request.Context(), "impact_preview", engineArgs)
+	if err != nil {
+		log.Printf("[dashboard] impact preview failed: %v", err)
+		return rawResult
+	}
+	var preview struct {
+		Summary string `json:"summary_pl"`
+	}
+	if json.Unmarshal(rawPreview, &preview) != nil || preview.Summary == "" {
+		return rawResult
+	}
+	result["ambulance_impact_pl"], _ = json.Marshal(preview.Summary)
+	merged, err := json.Marshal(result)
+	if err != nil {
+		return rawResult
+	}
+	return merged
+}
+
+// handleAmbulanceCoverage serves the "Dojazd karetek" map layer: road edges bucketed by minutes from the
+// nearest hospital under the current blockades. Compacted because the engine prints indented JSON (~2 MB).
+func (server *DashboardServer) handleAmbulanceCoverage(writer http.ResponseWriter, request *http.Request) {
+	rawResult, err := server.engineCall(request.Context(), "ambulance_coverage", map[string]any{})
+	if err != nil {
+		writeJSON(writer, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, rawResult); err != nil {
+		writeJSON(writer, http.StatusBadGateway, map[string]string{"error": "engine returned invalid JSON"})
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(compact.Bytes())
 }
 
 func (server *DashboardServer) handlePhotoUpload(writer http.ResponseWriter, request *http.Request) {

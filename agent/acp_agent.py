@@ -6,6 +6,7 @@ import binascii
 import json
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 from acp import PROTOCOL_VERSION, Client, RequestError, run_agent
-from acp import start_tool_call, update_agent_message, update_tool_call
+from acp import start_tool_call, text_block, tool_content, update_agent_message, update_tool_call
 from acp.schema import (
     AgentCapabilities,
     AllowedOutcome,
@@ -41,6 +42,9 @@ ALLOWED_TOOLS = WRITE_TOOLS | {
     "route", "find_nearest", "enrich_route_with_landmarks",
     "list_blockades", "verify_blackbox",
 }
+# Read-only engine tool the agent runs itself before asking to close a road; never offered to the model.
+IMPACT_PREVIEW_TOOL = "impact_preview"
+IMPACT_UNAVAILABLE = "Skutki dla karetek: Nie udało się policzyć skutków. Zdecyduj bez podglądu."
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 4
 MAX_RESULT_BYTES = 3000
@@ -50,9 +54,58 @@ ROUTING_INTENT_KEYWORDS = (
 )
 
 
+# Distances, times or turn instructions: what a route invented without the engine would contain.
+DIRECTIONS_PATTERN = re.compile(
+    r"\d\s*(m|km|metr\w*|min\w*)\b|skręć|skrec|idź prosto|idz prosto|turn (left|right)|go straight",
+    re.IGNORECASE,
+)
+
+
 def requires_routing_tool(prompt_text: str) -> bool:
     lowered = prompt_text.lower()
     return any(keyword in lowered for keyword in ROUTING_INTENT_KEYWORDS)
+
+
+def looks_like_directions(answer: str) -> bool:
+    """A clarifying question ("Gdzie teraz jesteś?") is safe; only tool-less directions are blocked."""
+    return bool(DIRECTIONS_PATTERN.search(answer))
+
+
+DESCRIBES_SURROUNDINGS = re.compile(r"widz|obok|naprzeciw|i see|i can see", re.IGNORECASE)
+LOCATION_QUESTION = re.compile(r"gdzie\s+(teraz\s+|dokładnie\s+|dokladnie\s+)?jeste[śs]|where are you", re.IGNORECASE)
+NEAREST_CATEGORY_KEYWORDS = {
+    "aptek": "pharmacy", "szpital": "hospital", "schron": "shelter", "policj": "police",
+    "straż": "fire_station", "straz": "fire_station", "metro": "metro_station",
+}
+
+
+def located_start(tool_result):
+    """(place, node_id) of the best place an analyze_photo or locate_by_clues result found, or None."""
+    try:
+        result = json.loads(tool_result)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or not result.get("found"):
+        return None
+    candidates = result.get("location_candidates", result.get("candidates"))
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return None
+    if candidates[0].get("node_id") is None:
+        return None
+    return candidates[0].get("intersection"), candidates[0]["node_id"]
+
+
+def requested_nearest_category(user_texts):
+    """find_nearest category from the latest "najbliższa apteka"-style request, or None."""
+    for text in reversed(user_texts):
+        lowered = text.lower()
+        if any(word in lowered for word in ("najbliższ", "najblizsz", "nearest")):
+            for keyword, category in NEAREST_CATEGORY_KEYWORDS.items():
+                if keyword in lowered:
+                    return category
+    return None
+
+
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
@@ -177,7 +230,7 @@ def prompt_content(blocks, directory):
         if len(images) != 1 or images[0].mime_type not in IMAGE_EXTENSIONS:
             raise ValueError("Attach one PNG, JPEG, or WebP image.")
         photo_path = _decode_attachment(images[0], MAX_IMAGE_BYTES, IMAGE_EXTENSIONS, "image", "photo", directory)
-        text = (text + "\n[One photo is attached. For photo localization, call analyze_photo.]").strip()
+        text = (text + "\n[One photo is attached; its analyze_photo result follows.]").strip()
 
     audio_path = None
     if audios:
@@ -287,13 +340,13 @@ class CrisisAgent:
     async def run_tool_loop(self, session_id, session, text, photo, tools):
         definitions = []
         for tool in tools.values():
-            # The adapter supplies the path of the actual ACP attachment.
-            parameters = {"type": "object", "properties": {}} if tool.name == "analyze_photo" else tool.inputSchema
+            if tool.name == "analyze_photo":
+                continue  # run below by the adapter, never left to the model
             definitions.append({
                 "type": "function",
                 "function": {
                     "name": tool.name, "description": tool.description or "",
-                    "parameters": parameters,
+                    "parameters": tool.inputSchema,
                 },
             })
         user_message = {"role": "user", "content": text}
@@ -301,35 +354,83 @@ class CrisisAgent:
         attempted_writes = set()
         called_tools: set[str] = set()
         routing_guard_retried = False
-        needs_routing = requires_routing_tool(text) and ("route" in tools or "find_nearest" in tools)
+        photo_messages = []
+        user_texts = [item["content"] for item in [*session.messages, user_message] if item["role"] == "user"]
+        if photo is not None:
+            # Small local models often describe the call in text instead of making it, so it always runs here.
+            photo_result = await self.execute(session_id, "analyze_photo", {}, tools, photo, attempted_writes)
+            called_tools.add("analyze_photo")
+            photo_messages = [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "analyze_photo", "arguments": {}}},
+                ]},
+                {"role": "tool", "tool_name": "analyze_photo", "content": photo_result},
+            ]
+            photo_messages += await self.start_from(
+                session_id, photo_result, user_texts, tools, photo, attempted_writes, called_tools,
+            )
+            messages.extend(photo_messages)
+        # The destination is often asked for turns before the user says where they are.
+        asked_for_route = any(
+            requires_routing_tool(message["content"])
+            for message in [*session.messages, user_message] if message["role"] == "user"
+        )
+        needs_routing = asked_for_route and ("route" in tools or "find_nearest" in tools)
+        location_retried = False
+        round_definitions = None
         for round_number in range(MAX_TOOL_ROUNDS + 1):
-            message = await self.model.chat(messages, definitions)
+            message = await self.model.chat(messages, round_definitions or definitions)
+            round_definitions = None
             calls = message.get("tool_calls", [])
             if not calls:
-                if needs_routing and not (called_tools & {"route", "find_nearest"}):
+                if (
+                    not location_retried and round_number < MAX_TOOL_ROUNDS and "locate_by_clues" in tools
+                    and not (called_tools & {"analyze_photo", "locate_by_clues"})
+                    and DESCRIBES_SURROUNDINGS.search(text)
+                    and LOCATION_QUESTION.search(message.get("content", ""))
+                ):
+                    # Small models ask "where are you?" even right after the user described it.
+                    location_retried = True
+                    messages = [*messages, message, {"role": "user", "content": (
+                        "Opisałem już, co widzę. Wywołaj teraz locate_by_clues z widocznymi obiektami "
+                        "z moich wiadomości jako text_clues, zamiast pytać o moje położenie."
+                    )}]
+                    round_definitions = [
+                        tool_def for tool_def in definitions if tool_def["function"]["name"] == "locate_by_clues"
+                    ]
+                    continue
+                if (
+                    needs_routing and not (called_tools & {"route", "find_nearest"})
+                    and looks_like_directions(message.get("content", ""))
+                ):
                     if not routing_guard_retried and round_number < MAX_TOOL_ROUNDS:
                         routing_guard_retried = True
                         messages = [
                             {"role": "system", "content": SYSTEM_PROMPT},
+                            *session.messages,  # the destination may have been named in an earlier turn
                             user_message,
+                            *photo_messages,
                             {
                                 "role": "user",
                                 "content": (
                                     "BŁĄD BEZPIECZEŃSTWA: Musisz wywołać narzędzie `route` lub `find_nearest` "
-                                    "(NIE pisz tekstu trasy bez wywołania narzędzia)."
+                                    "(NIE pisz tekstu trasy bez wywołania narzędzia). Jeśli nie znasz punktu "
+                                    "startowego, najpierw wywołaj `locate_by_clues` z opisu otoczenia."
                                 ),
                             },
                         ]
                         definitions = [
                             tool_def for tool_def in definitions
-                            if tool_def["function"]["name"] in {"route", "find_nearest", "geocode"}
+                            if tool_def["function"]["name"] in {"route", "find_nearest", "geocode", "locate_by_clues"}
                         ]
                         continue
                     safe_refusal = (
-                        "Ze względów bezpieczeństwa nie mogę podać trasy bez obliczeń silnika mapowego. "
-                        "Podaj dokładną ulicę startową i docelową. / "
-                        "For safety, I cannot provide a route without the offline routing engine. "
-                        "Please specify exact start and destination streets."
+                        "Nie mogę wyznaczyć tej trasy z mapy offline, a nie podam drogi z pamięci. "
+                        "Prowadzę do ulicy albo do najbliższego szpitala, apteki, schronu, policji, "
+                        "straży pożarnej lub metra. / "
+                        "I cannot compute this route from the offline map and will not guess one. "
+                        "I can guide you to a street or the nearest hospital, pharmacy, shelter, "
+                        "police station, fire station or metro."
                     )
                     await self.say(session_id, safe_refusal)
                     return PromptResponse(stop_reason="end_turn")
@@ -348,8 +449,38 @@ class CrisisAgent:
                 called_tools.add(name)
                 content = await self.execute(session_id, name, arguments, tools, photo, attempted_writes)
                 messages.append({"role": "tool", "tool_name": name, "content": content})
+                if name == "locate_by_clues":
+                    messages += await self.start_from(
+                        session_id, content, user_texts, tools, photo, attempted_writes, called_tools,
+                    )
         await self.say(session_id, "Osiągnięto limit wywołań narzędzi. / The tool-call limit was reached.")
         return PromptResponse(stop_reason="end_turn")
+
+    async def start_from(self, session_id, tool_result, user_texts, tools, photo, attempted_writes, called_tools):
+        """Messages that pin a located place as the user's start, routing on if they asked for a nearest place."""
+        start = located_start(tool_result)
+        if not start:
+            return []
+        place, node_id = start
+        # Small models keep asking "where are you?" after a tool answered it.
+        messages = [{"role": "system", "content": (
+            f"Ustalono położenie użytkownika: {place} (node_id {node_id}). To jest jego punkt "
+            "startowy: nie pytaj, gdzie jest, ani o nazwę ulicy. Jeśli prosił o trasę, "
+            f'wywołaj route z from="{node_id}".'
+        )}]
+        category = requested_nearest_category(user_texts)
+        if category and "find_nearest" in tools and "find_nearest" not in called_tools:
+            # They already said where to go; route there instead of waiting for the model to.
+            arguments = {"from": str(node_id), "category": category, "mode": "foot"}
+            nearest = await self.execute(session_id, "find_nearest", arguments, tools, photo, attempted_writes)
+            called_tools.add("find_nearest")
+            messages += [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "find_nearest", "arguments": arguments}},
+                ]},
+                {"role": "tool", "tool_name": "find_nearest", "content": nearest},
+            ]
+        return messages
 
     async def execute(self, session_id, name, arguments, tools, photo, attempted_writes):
         if name not in tools:
@@ -376,7 +507,12 @@ class CrisisAgent:
                         session_id, tool_call_id, False, '{"error":"mutation_already_attempted"}',
                     )
                 attempted_writes.add(target)
-                if not await self.approve(session_id, tool_call_id, target, arguments):
+                impact = await self.preview_impact(arguments) if name == "add_blockade" else None
+                if impact:
+                    await self.connection.session_update(session_id, update_tool_call(
+                        tool_call_id, content=[tool_content(text_block(impact))],
+                    ))
+                if not await self.approve(session_id, tool_call_id, target, arguments, impact):
                     return await self.finish_tool(
                         session_id, tool_call_id, False, '{"error":"operator_did_not_approve"}',
                     )
@@ -404,12 +540,29 @@ class CrisisAgent:
             raise
         return await self.finish_tool(session_id, tool_call_id, not result.isError, tool_result(result))
 
-    async def approve(self, session_id, tool_call_id, title, arguments):
+    async def preview_impact(self, arguments):
+        """What the closure would do to ambulance access, computed by the engine before the operator decides."""
+        try:
+            result = await self.engine.call_tool(IMPACT_PREVIEW_TOOL, arguments)
+        except EngineUnavailable:
+            LOG.exception("Impact preview failed")
+            return IMPACT_UNAVAILABLE
+        data = json.loads(tool_result(result))
+        if result.isError:
+            LOG.warning("Impact preview returned an error: %s", data)
+            return IMPACT_UNAVAILABLE
+        if data.get("found") is False:
+            return "Skutki dla karetek: Nie udało się policzyć skutków, bo tej ulicy nie da się jednoznacznie wskazać na mapie."
+        summary = data.get("summary_pl")
+        return f"Skutki dla karetek: {summary}" if isinstance(summary, str) and summary else IMPACT_UNAVAILABLE
+
+    async def approve(self, session_id, tool_call_id, title, arguments, impact=None):
         try:
             response = await self.connection.request_permission(
                 session_id,
                 ToolCallUpdate(
                     tool_call_id=tool_call_id, title=title, kind="edit", status="pending", raw_input=arguments,
+                    content=[tool_content(text_block(impact))] if impact else None,
                 ),
                 [
                     PermissionOption(option_id="allow", name="Zatwierdź / Approve", kind="allow_once"),

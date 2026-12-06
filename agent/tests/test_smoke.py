@@ -42,11 +42,23 @@ class FakeOllama(BaseHTTPRequestHandler):
         if latest["role"] == "user":
             if "BŁĄD BEZPIECZEŃSTWA" in latest["content"]:
                 message = tool_call("route", from_node=10, to_node=20, mode="foot")
-            elif "HALUCYNUJ" in latest["content"]:
+            elif "HALUCYNUJ" in latest["content"] or "ZMYŚL" in latest["content"]:
                 message = {
                     "role": "assistant",
                     "content": "Idź prosto 700 m przez płonącą Marszałkowską!",
                 }
+            elif "gdzie jestem" in latest["content"]:
+                message = {
+                    "role": "assistant",
+                    "content": "Pomogę Ci dojść do Centrum Nauki Kopernik. Gdzie teraz jesteś? Opisz, co widzisz.",
+                }
+            elif "Widzę stadion" in latest["content"]:
+                message = {"role": "assistant", "content": "Gdzie teraz jesteś? Podaj nazwę ulicy."}
+            elif "Opisałem już" in latest["content"]:
+                message = tool_call("locate_by_clues", text_clues=["stadion", "woda"])
+            elif "co dalej" in latest["content"]:
+                # Small models sometimes describe the tool call in text instead of making it.
+                message = {"role": "assistant", "content": 'Analizuję. [analyze_photo {"image_url": "x"}]'}
             elif "trasę" in latest["content"]:
                 message = tool_call("route", from_node=10, to_node=20, mode="foot")
             elif any(tool["function"]["name"] == "analyze_photo" for tool in payload["tools"]):
@@ -71,9 +83,14 @@ class FakeOllama(BaseHTTPRequestHandler):
                         f"Omiń [Blokada #{blockade_id}] według [Raport #{report_id}]."
                     ),
                 }
+            elif previous_call == "find_nearest":
+                message = {"role": "assistant", "content": json.loads(latest["content"])["instructions_md"]}
             elif previous_call == "analyze_photo":
-                clue = json.loads(latest["content"])["text_clues"][0]
-                message = {"role": "assistant", "content": f"Odczytano znak: {clue}."}
+                result = next(item for item in reversed(messages) if item["role"] == "tool")
+                clue = json.loads(result["content"])["text_clues"][0]
+                start = "start 77" if any("node_id 77" in item["content"] for item in messages
+                                          if item["role"] == "system") else ""
+                message = {"role": "assistant", "content": f"Odczytano znak: {clue}. {start}"}
             else:
                 message = {"role": "assistant", "content": "Zakończono obsługę zgłoszenia."}
         body = json.dumps({"model": payload["model"], "done": True, "message": message}).encode()
@@ -175,6 +192,7 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
                 params = frame["params"]
                 self.assertEqual(params["sessionId"], self.session_id)
                 self.assertIn("Marszałkowska", json.dumps(params["toolCall"], ensure_ascii=False))
+                self.last_permission = params
                 if permission == "cancelled":
                     outcome = {"outcome": "cancelled"}
                 else:
@@ -214,6 +232,27 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         await self.prompt("Zgłoś pożar na Marszałkowskiej.", permission="allow_once")
         self.assertEqual(self.mutation.read_text(encoding="utf-8"), "Marszałkowska")
 
+    def permission_text(self):
+        return " ".join(
+            item["content"]["text"] for item in self.last_permission["toolCall"].get("content") or []
+            if item.get("type") == "content"
+        )
+
+    async def test_permission_window_shows_ambulance_impact_before_the_write(self):
+        await self.prompt("Zgłoś pożar na Marszałkowskiej.", permission="reject_once")
+        impact_call = self.mutation.with_name("impact_calls.txt")
+        self.assertEqual(impact_call.read_text(encoding="utf-8"), "Marszałkowska|fire")
+        self.assertIn("2 skrzyżowania tracą dojazd karetki", self.permission_text())
+        self.assertFalse(self.mutation.exists())
+        offered = {tool["function"]["name"] for tool in self.ollama.requests[0]["tools"]}
+        self.assertNotIn("impact_preview", offered)
+
+    async def test_failed_impact_preview_is_stated_and_still_asks_permission(self):
+        self.mutation.with_name("impact_fails").touch()
+        await self.prompt("Zgłoś pożar na Marszałkowskiej.", permission="allow_once")
+        self.assertIn("Nie udało się policzyć skutków", self.permission_text())
+        self.assertEqual(self.mutation.read_text(encoding="utf-8"), "Marszałkowska")
+
     async def test_analyzes_acp_attachment_and_removes_temporary_file(self):
         answer = await self.prompt(image=ONE_PIXEL_PNG)
         self.assertIn("ul. Świętokrzyska", answer)
@@ -223,6 +262,24 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(record["path"]).suffix, ".png")
         self.assertFalse(Path(record["path"]).exists())
         self.assertNotIn(ONE_PIXEL_PNG, json.dumps(self.ollama.requests))
+
+    async def test_analyzes_photo_even_when_model_skips_the_tool(self):
+        answer = await self.prompt("Wysłałem zdjęcie, i co dalej?", image=ONE_PIXEL_PNG)
+        self.assertIn("ul. Świętokrzyska", answer)
+        self.assertIn("start 77", answer)  # the located photo is handed to the model as the start
+        self.assertNotIn("[analyze_photo", answer)
+        self.assertTrue(self.photo_record.exists())
+
+    async def test_photo_start_leads_straight_to_the_nearest_place_asked_for_earlier(self):
+        await self.prompt("Gdzie najbliższa apteka? Nie wiem gdzie jestem.")
+        answer = await self.prompt(image=ONE_PIXEL_PNG)
+        self.assertIn("240 m", answer)
+        self.assertIn("[OSM POI #965: Apteka]", answer)
+
+    async def test_described_view_is_located_instead_of_asking_where_the_user_is(self):
+        answer = await self.prompt("Gdzie najbliższa apteka? Widzę stadion i wodę.")
+        self.assertNotIn("Gdzie teraz jesteś", answer)
+        self.assertIn("[OSM POI #965: Apteka]", answer)
 
     async def test_transcribes_acp_audio_offline_and_rejects_bad_mime(self):
         rejected = await self.prompt(audio=ONE_PIXEL_PNG, audio_mime="audio/x-invalid")
@@ -254,3 +311,14 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[Blokada #12]", answer)
         self.assertIn("310 m", answer)
         self.assertGreaterEqual(len(self.ollama.requests), 3)
+
+    async def test_blocks_hallucinated_route_asked_for_in_an_earlier_turn(self):
+        await self.prompt("Pomóż mi dojść z miejsca gdzie jestem do Centrum Kopernika.")
+        answer = await self.prompt("ZMYŚL: widzę stadion i wodę.")  # no routing words in this turn
+        self.assertNotIn("płonącą Marszałkowską", answer)
+        self.assertIn("310 m", answer)
+
+    async def test_asks_for_unknown_start_instead_of_forcing_route(self):
+        answer = await self.prompt("Pomóż mi dojść z miejsca gdzie jestem do Centrum Kopernika.")
+        self.assertIn("Gdzie teraz jesteś?", answer)
+        self.assertEqual(len(self.ollama.requests), 1)

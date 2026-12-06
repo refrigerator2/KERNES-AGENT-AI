@@ -787,7 +787,7 @@ impl WarsawGraph {
         anyhow::bail!("Could not resolve location '{}'", query_text)
     }
 
-    fn build_blocked_edge_map(
+    pub(crate) fn build_blocked_edge_map(
         &self,
         active_blockades: &[BlockadeRecord],
         travel_mode: &str,
@@ -902,7 +902,7 @@ impl WarsawGraph {
         }
     }
 
-    fn edge_cost_for_mode(
+    pub(crate) fn edge_cost_for_mode(
         edge: &GraphEdge,
         travel_mode: &str,
         edge_cost_multipliers: &HashMap<String, f64>,

@@ -24,9 +24,9 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-# Central Warsaw bounding box: (south_lat, west_lon, north_lat, east_lon)
-# Covers Śródmieście, Powiśle, Stare Miasto, East Wola, North Ochota, West Praga & Wisła bridges.
-CENTRAL_WARSAW_BBOX = (52.212, 20.980, 52.256, 21.050)
+# Warsaw bounding box: (south_lat, west_lon, north_lat, east_lon)
+# Covers Śródmieście, Wola, Ochota, North Mokotów, Żoliborz, Praga Północ/Południe & all central bridges.
+CENTRAL_WARSAW_BBOX = (52.180, 20.920, 52.285, 21.100)
 
 OVERPASS_ENDPOINTS = [
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -109,7 +109,7 @@ def haversine_meters(
     )
 
 
-def fetch_overpass(overpass_query: str, timeout_seconds: int = 90) -> dict[str, Any]:
+def fetch_overpass(overpass_query: str, timeout_seconds: int = 200) -> dict[str, Any]:
     encoded_payload = urllib.parse.urlencode({"data": overpass_query}).encode("utf-8")
     last_error: Exception | None = None
     for endpoint_url in OVERPASS_ENDPOINTS:
@@ -153,7 +153,7 @@ def fetch_overpass(overpass_query: str, timeout_seconds: int = 90) -> dict[str, 
 def build_roads_query(bounding_box: tuple[float, float, float, float]) -> str:
     south_lat, west_lon, north_lat, east_lon = bounding_box
     return (
-        f"[out:json][timeout:55];"
+        f"[out:json][timeout:180];"
         f'way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|pedestrian)$"]'
         f"({south_lat},{west_lon},{north_lat},{east_lon});"
         f"(._;>;);out body;"
@@ -164,7 +164,7 @@ def build_pois_query(bounding_box: tuple[float, float, float, float]) -> str:
     south_lat, west_lon, north_lat, east_lon = bounding_box
     bbox_clause = f"({south_lat},{west_lon},{north_lat},{east_lon})"
     return (
-        f"[out:json][timeout:55];("
+        f"[out:json][timeout:180];("
         f'nwr["amenity"~"^(hospital|clinic|pharmacy|police|fire_station|shelter|school|university|fuel|place_of_worship)$"]{bbox_clause};'
         f'nwr["shop"~"^(convenience|supermarket|chemist|bakery)$"]{bbox_clause};'
         f'nwr["railway"~"^(station|subway_entrance|tram_stop)$"]{bbox_clause};'

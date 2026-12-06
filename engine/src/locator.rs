@@ -65,6 +65,28 @@ fn clean_text_clues(raw_clues: &[String], street_hint: Option<&str>) -> Vec<Stri
     cleaned_clues
 }
 
+/// Big landmarks have no OSM category, so a described stadium becomes the named stadium POIs;
+/// next to the river or a bridge it can only be Stadion Narodowy.
+fn iconic_landmark_clues(cleaned_clues: &[String], landmark_types: &[String]) -> Vec<String> {
+    let cues: Vec<String> = cleaned_clues
+        .iter()
+        .cloned()
+        .chain(landmark_types.iter().map(|landmark_type| fold_polish_ascii(landmark_type)))
+        .collect();
+    let has_cue = |keys: &[&str]| cues.iter().any(|cue| keys.iter().any(|key| cue.contains(key)));
+    if !has_cue(&["stadion", "stadium"]) {
+        return Vec::new();
+    }
+    let by_the_river = has_cue(&[
+        "wisl", "rzek", "river", "woda", "wode", "water", "most", "bridge", "plaz", "beach", "piasek",
+    ]);
+    if by_the_river {
+        vec!["stadion narodowy".to_string()]
+    } else {
+        vec!["stadion narodowy".to_string(), "legia".to_string()]
+    }
+}
+
 pub fn locate_by_clues(
     database: &CrisisDb,
     warsaw_graph: &WarsawGraph,
@@ -81,10 +103,16 @@ pub fn locate_by_clues(
         }
     }
 
-    let cleaned_clues = clean_text_clues(
+    let mut cleaned_clues = clean_text_clues(
         &locate_request.text_clues,
         locate_request.street_hint.as_deref(),
     );
+    let iconic_clues = iconic_landmark_clues(&cleaned_clues, &locate_request.landmark_types);
+    for landmark_clue in &iconic_clues {
+        if !cleaned_clues.contains(landmark_clue) {
+            cleaned_clues.push(landmark_clue.clone());
+        }
+    }
     for clue in &cleaned_clues {
         if let Some(category) = canonical_landmark_category(clue) {
             let category_string = category.to_string();
@@ -220,9 +248,16 @@ pub fn locate_by_clues(
         } else {
             0.0
         };
+        // A named landmark pins one place, like a street name does.
+        let iconic_match_bonus = if iconic_clues.iter().any(|clue| matched_text_clues.contains(clue)) {
+            3.5
+        } else {
+            0.0
+        };
         let total_score = (matched_text_clues.len() as f64) * 3.0
             + (matched_categories.len() as f64) * 2.5
             + street_match_bonus
+            + iconic_match_bonus
             + ((matched_pois.len().min(6) as f64) * 0.25);
 
         if total_score <= 0.0 {
@@ -275,6 +310,7 @@ pub fn locate_by_clues(
 
     let max_possible_score = (cleaned_clues.len() as f64) * 3.0
         + (target_categories.len() as f64) * 2.5
+        + if iconic_clues.is_empty() { 0.0 } else { 3.5 }
         + if locate_request.street_hint.is_some() {
             3.5
         } else {
@@ -376,7 +412,11 @@ fn run_fast_ocr(data_directory: &Path, image_path: &Path) -> Result<String> {
         } else {
             tesseract_command.arg("-l").arg("eng");
         }
-        tesseract_command.arg("--psm").arg("11");
+        tesseract_command
+            .arg("--psm")
+            .arg("11")
+            .arg("-c")
+            .arg("tessedit_create_tsv=1");
 
         match tesseract_command.output() {
             Ok(command_output) => {
@@ -384,9 +424,9 @@ fn run_fast_ocr(data_directory: &Path, image_path: &Path) -> Result<String> {
                     let stderr_text = String::from_utf8_lossy(&command_output.stderr);
                     anyhow::bail!("tesseract exited with error: {}", stderr_text.trim());
                 }
-                return Ok(String::from_utf8_lossy(&command_output.stdout)
-                    .trim()
-                    .to_string());
+                return Ok(confident_ocr_text(&String::from_utf8_lossy(
+                    &command_output.stdout,
+                )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 last_spawn_error = Some(error);
@@ -402,6 +442,53 @@ fn run_fast_ocr(data_directory: &Path, image_path: &Path) -> Result<String> {
         std::io::Error::new(std::io::ErrorKind::NotFound, "tesseract binary not found")
     }))
     .context("failed to execute tesseract binary")
+}
+
+const MIN_OCR_WORD_CONFIDENCE: f64 = 70.0;
+
+/// Rebuilds OCR lines from tesseract TSV, keeping only confident words: a photo without
+/// signs otherwise yields noise like "BA tu" that fuzzy-matches an unrelated street.
+fn confident_ocr_text(tsv: &str) -> String {
+    let mut lines: Vec<(String, Vec<&str>)> = Vec::new();
+    for row in tsv.lines().skip(1) {
+        let columns: Vec<&str> = row.split('\t').collect();
+        if columns.len() < 12 {
+            continue;
+        }
+        let word = columns[11].trim();
+        let confident = columns[10]
+            .parse::<f64>()
+            .is_ok_and(|confidence| confidence >= MIN_OCR_WORD_CONFIDENCE);
+        if word.is_empty() || !confident {
+            continue;
+        }
+        let line_key = columns[2..5].join(".");
+        match lines.last_mut() {
+            Some((last_key, words)) if *last_key == line_key => words.push(word),
+            _ => lines.push((line_key, vec![word])),
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(_, words)| words.join(" "))
+        .filter(|line| line.chars().filter(|character| character.is_alphabetic()).count() >= 4)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A photo guess must rest on a landmark actually found nearby, not only a fuzzy street name.
+fn photo_supported_candidates(candidates: &Value) -> Vec<Value> {
+    candidates
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|candidate| {
+            candidate["matched_clues"]
+                .as_array()
+                .is_some_and(|clues| !clues.is_empty())
+        })
+        .cloned()
+        .collect()
 }
 
 fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<String>) {
@@ -452,8 +539,24 @@ fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<Stri
     (extracted_text_clues, detected_categories, detected_street_hint)
 }
 
+/// (name the VLM chooses from, POI search clue). A small VLM recognises these
+/// reliably when picking from a list, but rarely names them unprompted.
+const ICONIC_LANDMARKS: &[(&str, &str)] = &[
+    ("Stadion Narodowy", "Stadion Narodowy"),
+    ("Pałac Kultury i Nauki", "Pałac Kultury i Nauki"),
+    ("Zamek Królewski", "Zamek Królewski"),
+    ("Centrum Nauki Kopernik", "Centrum Nauki Kopernik"),
+    ("Most Poniatowskiego", "Most Poniatowskiego"),
+    ("Most Świętokrzyski", "Most Świętokrzyski"),
+    ("Most Gdański", "Most Gdański"),
+    ("Most Siekierkowski", "Most Siekierkowski"),
+    ("Stadion Legii", "Legia-Stadion"),
+];
+
 #[derive(Debug, Deserialize)]
 struct VlmResponsePayload {
+    #[serde(default)]
+    landmark: Option<String>,
     #[serde(default)]
     text_clues: Vec<String>,
     #[serde(default)]
@@ -462,11 +565,8 @@ struct VlmResponsePayload {
     street_hint: Option<String>,
 }
 
-fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
-    let image_bytes =
-        fs::read(image_path).with_context(|| format!("read image {:?}", image_path))?;
-    let encoded_image_base64 = base64::engine::general_purpose::STANDARD.encode(&image_bytes);
-
+/// One JSON-mode question about the image to the local VLM.
+fn ask_vlm_json(encoded_image_base64: &str, prompt: &str) -> Result<String> {
     let ollama_host = std::env::var("OLLAMA_HOST")
         .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string())
         .trim_end_matches('/')
@@ -474,22 +574,18 @@ fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<Strin
     let vlm_model_name =
         std::env::var("OLLAMA_VLM_MODEL").unwrap_or_else(|_| "qwen2.5vl:3b".to_string());
 
-    let vlm_prompt = "Analyze this street/crisis photo in Warsaw. Return strictly valid JSON with keys: \
-        \"text_clues\" (array of visible street signs, shop names, stop names), \
-        \"landmark_types\" (array from: church, pharmacy, tram_stop, metro_station, bus_stop, hospital, park, convenience, supermarket, school), \
-        \"street_hint\" (string or null).";
-
     let request_payload = json!({
         "model": vlm_model_name,
-        "prompt": vlm_prompt,
+        "prompt": prompt,
         "images": [encoded_image_base64],
         "stream": false,
-        "format": "json"
+        "format": "json",
+        "options": {"temperature": 0}
     });
 
     let http_agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(3))
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(90)) // cold VLM load on a 4 GB GPU; the agent waits 120 s
         .build();
 
     let response_json: Value = http_agent
@@ -499,18 +595,63 @@ fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<Strin
         .into_json()
         .context("parse Ollama response JSON")?;
 
-    let inner_response_text = response_json
+    Ok(response_json
         .get("response")
         .and_then(|value| value.as_str())
-        .unwrap_or("{}");
-    let parsed_vlm_payload: VlmResponsePayload =
-        serde_json::from_str(inner_response_text).context("parse VLM inner JSON")?;
+        .unwrap_or("{}")
+        .to_string())
+}
 
-    Ok((
-        parsed_vlm_payload.text_clues,
-        parsed_vlm_payload.landmark_types,
-        parsed_vlm_payload.street_hint,
-    ))
+#[derive(Debug, Deserialize)]
+struct VlmVisibleAnswer {
+    #[serde(default)]
+    visible: bool,
+}
+
+fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
+    let image_bytes =
+        fs::read(image_path).with_context(|| format!("read image {:?}", image_path))?;
+    let encoded_image_base64 = base64::engine::general_purpose::STANDARD.encode(&image_bytes);
+
+    let landmark_names: Vec<String> = ICONIC_LANDMARKS
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect();
+    let vlm_prompt = format!(
+        "Analyze this photo taken in Warsaw. Return strictly valid JSON with keys: \
+        \"landmark\" (the famous Warsaw landmark clearly visible, one of [{}], or null), \
+        \"text_clues\" (array of readable street signs, shop names, stop names), \
+        \"landmark_types\" (array from: stadium, bridge, river, church, pharmacy, tram_stop, metro_station, bus_stop, hospital, park, convenience, supermarket, school), \
+        \"street_hint\" (string or null).",
+        landmark_names.join(", ")
+    );
+    let parsed_vlm_payload: VlmResponsePayload =
+        serde_json::from_str(&ask_vlm_json(&encoded_image_base64, &vlm_prompt)?)
+            .context("parse VLM inner JSON")?;
+
+    let mut text_clues = parsed_vlm_payload.text_clues;
+    let mut street_hint = parsed_vlm_payload.street_hint;
+    // Only a listed name becomes a clue; anything else the model invents is dropped.
+    let chosen_landmark = parsed_vlm_payload
+        .landmark
+        .and_then(|chosen| ICONIC_LANDMARKS.iter().find(|(name, _)| *name == chosen));
+    if let Some((name, search_clue)) = chosen_landmark {
+        // Offered a list, a small VLM picks one even for unrelated photos; a yes/no re-check filters that.
+        let verify_prompt = format!(
+            "Look carefully. Is the Warsaw landmark \"{name}\" clearly visible in this photo? \
+            If the photo shows something else, answer no. Return strictly JSON {{\"visible\": true or false}}."
+        );
+        let confirmed = ask_vlm_json(&encoded_image_base64, &verify_prompt)
+            .ok()
+            .and_then(|answer| serde_json::from_str::<VlmVisibleAnswer>(&answer).ok())
+            .is_some_and(|answer| answer.visible);
+        if confirmed {
+            text_clues.insert(0, search_clue.to_string());
+        } else {
+            street_hint = None; // in practice the same hallucination as the rejected landmark
+        }
+    }
+    Ok((text_clues, parsed_vlm_payload.landmark_types, street_hint))
 }
 
 pub fn analyze_photo(
@@ -572,8 +713,10 @@ pub fn analyze_photo(
         },
     )?;
 
-    Ok(json!({
-        "found": location_result.get("found").and_then(|value| value.as_bool()).unwrap_or(false),
+    let location_candidates =
+        photo_supported_candidates(location_result.get("candidates").unwrap_or(&Value::Null));
+    let mut photo_result = json!({
+        "found": !location_candidates.is_empty(),
         "ocr_raw": ocr_raw_text,
         "used_vlm": used_vlm_fallback,
         "vlm_note": vlm_diagnostic_note,
@@ -582,6 +725,64 @@ pub fn analyze_photo(
             "landmark_types": landmark_types,
             "street_hint": street_hint
         },
-        "location_candidates": location_result.get("candidates").cloned().unwrap_or(json!([]))
-    }))
+        "location_candidates": location_candidates
+    });
+    if photo_result["found"] == false {
+        photo_result["message"] = json!("Nie rozpoznano miejsca ze zdjęcia. Poproś użytkownika o opis 2 widocznych obiektów (np. przystanek, sklep, nazwa ulicy).");
+    }
+    Ok(photo_result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tsv_row(block: u32, conf: f64, text: &str) -> String {
+        format!("5\t1\t{block}\t1\t1\t1\t0\t0\t10\t10\t{conf}\t{text}")
+    }
+
+    #[test]
+    fn confident_ocr_text_drops_photo_noise_and_keeps_signs() {
+        let header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
+        // Real tesseract output: a sign reads at ~96, a photo without text at ~40.
+        let tsv = [
+            header.to_string(),
+            tsv_row(1, 96.7, "ul."),
+            tsv_row(1, 96.2, "Marszałkowska"),
+            tsv_row(6, 41.7, "BA"),
+            tsv_row(6, 44.7, "tu"),
+            tsv_row(8, 44.7, "SALĄ"),
+            tsv_row(9, 91.0, "ANN"), // confident but too short to name a place
+            tsv_row(9, -1.0, ""),
+        ]
+        .join("\n");
+        assert_eq!(confident_ocr_text(&tsv), "ul. Marszałkowska");
+    }
+
+    #[test]
+    fn stadium_by_the_river_means_stadion_narodowy() {
+        let clues = |items: &[&str]| items.iter().map(|item| fold_polish_ascii(item)).collect::<Vec<_>>();
+        let types = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        // Photo: the VLM names only generic object types.
+        assert_eq!(iconic_landmark_clues(&[], &types(&["stadium", "bridge"])), ["stadion narodowy"]);
+        // Typed description of the same view.
+        assert_eq!(
+            iconic_landmark_clues(&clues(&["duży stadion", "most", "piasek przy wodzie"]), &[]),
+            ["stadion narodowy"]
+        );
+        // A stadium alone is ambiguous: offer both.
+        assert_eq!(iconic_landmark_clues(&clues(&["stadion"]), &[]), ["stadion narodowy", "legia"]);
+        assert!(iconic_landmark_clues(&clues(&["apteka"]), &types(&["bridge"])).is_empty());
+    }
+
+    #[test]
+    fn photo_candidates_need_a_matched_landmark() {
+        let candidates = json!([
+            {"intersection": "Batumi", "matched_clues": []},
+            {"intersection": "Stadion", "matched_clues": ["[OSM POI #2372: Stadion Narodowy (metro_station)]"]},
+        ]);
+        let kept = photo_supported_candidates(&candidates);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["intersection"], "Stadion");
+    }
 }

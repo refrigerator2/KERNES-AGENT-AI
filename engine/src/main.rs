@@ -1,4 +1,5 @@
 mod db;
+mod impact;
 mod locator;
 mod polish;
 mod router;
@@ -282,6 +283,89 @@ fn default_hazard_rules(
     )
 }
 
+/// Where a reported hazard lands on the graph. `add_blockade` and `impact_preview` share it, so the preview
+/// shown to the operator covers exactly the edges the approved closure will block.
+struct BlockadeFootprint {
+    geocode: Value,
+    street: String,
+    edge_ids: Vec<String>,
+    radius_m: f64,
+    blocks_foot: bool,
+    blocks_vehicle: bool,
+    severity: String,
+    is_major_road: bool,
+}
+
+/// `Ok(Err(geocode))` when the street cannot be placed on the graph unambiguously.
+fn blockade_footprint(
+    engine: &Engine,
+    parsed_args: &AddBlockadeArgs,
+) -> Result<std::result::Result<BlockadeFootprint, Value>> {
+    let geocode_result = engine.warsaw_graph.geocode(
+        &engine.database,
+        &parsed_args.street,
+        parsed_args.cross_street.as_deref(),
+    )?;
+    if geocode_result.get("found").and_then(|value| value.as_bool()) != Some(true) {
+        return Ok(Err(geocode_result));
+    }
+    let resolved_street = geocode_result["street"]
+        .as_str()
+        .unwrap_or(&parsed_args.street)
+        .to_string();
+    let center_latitude = geocode_result["lat"].as_f64().unwrap_or(0.0);
+    let center_longitude = geocode_result["lon"].as_f64().unwrap_or(0.0);
+    let mut affected_edge_ids: Vec<String> =
+        serde_json::from_value(geocode_result["edge_ids"].clone())?;
+
+    let (default_radius, default_blocks_foot, default_blocks_vehicle, default_severity) =
+        default_hazard_rules(&parsed_args.hazard_type, parsed_args.severity.as_deref());
+    let radius_meters = parsed_args.radius_m.unwrap_or(default_radius);
+    let blocks_foot = parsed_args.blocks_foot.unwrap_or(default_blocks_foot);
+    let blocks_vehicle = parsed_args.blocks_vehicle.unwrap_or(default_blocks_vehicle);
+    let severity_label = parsed_args
+        .severity
+        .as_deref()
+        .unwrap_or(default_severity)
+        .to_string();
+
+    if radius_meters > 45.0 {
+        let area_edge_ids = engine.warsaw_graph.compute_edges_in_radius(
+            center_latitude,
+            center_longitude,
+            radius_meters,
+            None,
+        );
+        if !area_edge_ids.is_empty() {
+            affected_edge_ids = area_edge_ids;
+        }
+    } else {
+        let street_edge_ids = engine.warsaw_graph.compute_edges_in_radius(
+            center_latitude,
+            center_longitude,
+            radius_meters.max(40.0),
+            Some(&resolved_street),
+        );
+        if !street_edge_ids.is_empty() {
+            affected_edge_ids = street_edge_ids;
+        }
+    }
+
+    let is_major_road = engine
+        .warsaw_graph
+        .is_any_edge_major(&affected_edge_ids, &resolved_street);
+    Ok(Ok(BlockadeFootprint {
+        geocode: geocode_result,
+        street: resolved_street,
+        edge_ids: affected_edge_ids,
+        radius_m: radius_meters,
+        blocks_foot,
+        blocks_vehicle,
+        severity: severity_label,
+        is_major_road,
+    }))
+}
+
 fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<Value> {
     let serialized_params = serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".to_string());
     match tool_name {
@@ -393,33 +477,23 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
         }
         "add_blockade" => {
             let parsed_args: AddBlockadeArgs = serde_json::from_value(arguments)?;
-            let geocode_result = engine.warsaw_graph.geocode(
-                &engine.database,
-                &parsed_args.street,
-                parsed_args.cross_street.as_deref(),
-            )?;
-            if geocode_result.get("found").and_then(|value| value.as_bool()) != Some(true) {
-                return Ok(json!({
-                    "saved": false,
-                    "error": "Nie udało się jednoznacznie przypisać ulicy na grafie Warszawy.",
-                    "geocode": geocode_result
-                }));
-            }
-            let resolved_street = geocode_result["street"]
-                .as_str()
-                .unwrap_or(&parsed_args.street)
-                .to_string();
-            let center_latitude = geocode_result["lat"].as_f64().unwrap_or(0.0);
-            let center_longitude = geocode_result["lon"].as_f64().unwrap_or(0.0);
-            let mut affected_edge_ids: Vec<String> =
-                serde_json::from_value(geocode_result["edge_ids"].clone())?;
-
-            let (default_radius, default_blocks_foot, default_blocks_vehicle, default_severity) =
-                default_hazard_rules(&parsed_args.hazard_type, parsed_args.severity.as_deref());
-            let radius_meters = parsed_args.radius_m.unwrap_or(default_radius);
-            let blocks_foot = parsed_args.blocks_foot.unwrap_or(default_blocks_foot);
-            let blocks_vehicle = parsed_args.blocks_vehicle.unwrap_or(default_blocks_vehicle);
-            let severity_label = parsed_args.severity.as_deref().unwrap_or(default_severity);
+            let footprint = match blockade_footprint(engine, &parsed_args)? {
+                Ok(footprint) => footprint,
+                Err(geocode_result) => {
+                    return Ok(json!({
+                        "saved": false,
+                        "error": "Nie udało się jednoznacznie przypisać ulicy na grafie Warszawy.",
+                        "geocode": geocode_result
+                    }))
+                }
+            };
+            let geocode_result = &footprint.geocode;
+            let resolved_street = footprint.street.clone();
+            let affected_edge_ids = footprint.edge_ids.clone();
+            let radius_meters = footprint.radius_m;
+            let blocks_foot = footprint.blocks_foot;
+            let blocks_vehicle = footprint.blocks_vehicle;
+            let severity_label = footprint.severity.as_str();
             let confidence_score = parsed_args.confidence.unwrap_or_else(|| {
                 if parsed_args.source_tier.eq_ignore_ascii_case("responder") {
                     0.95
@@ -428,31 +502,7 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 }
             });
 
-            if radius_meters > 45.0 {
-                let area_edge_ids = engine.warsaw_graph.compute_edges_in_radius(
-                    center_latitude,
-                    center_longitude,
-                    radius_meters,
-                    None,
-                );
-                if !area_edge_ids.is_empty() {
-                    affected_edge_ids = area_edge_ids;
-                }
-            } else {
-                let street_edge_ids = engine.warsaw_graph.compute_edges_in_radius(
-                    center_latitude,
-                    center_longitude,
-                    radius_meters.max(40.0),
-                    Some(&resolved_street),
-                );
-                if !street_edge_ids.is_empty() {
-                    affected_edge_ids = street_edge_ids;
-                }
-            }
-
-            let is_major_road = engine
-                .warsaw_graph
-                .is_any_edge_major(&affected_edge_ids, &resolved_street);
+            let is_major_road = footprint.is_major_road;
             let overlapping_blockades = engine
                 .database
                 .find_overlapping_blockades(&affected_edge_ids, &resolved_street)?;
@@ -533,6 +583,42 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                 "backup_file": backup_path.file_name().and_then(|name| name.to_str())
             }))
         }
+        "impact_preview" => {
+            // Read-only twin of add_blockade: no report, no blockade, no backup, no audit entry.
+            let parsed_args: AddBlockadeArgs = serde_json::from_value(arguments)?;
+            let footprint = match blockade_footprint(engine, &parsed_args)? {
+                Ok(footprint) => footprint,
+                Err(geocode_result) => {
+                    return Ok(json!({
+                        "found": false,
+                        "error": "Nie udało się jednoznacznie przypisać ulicy na grafie Warszawy.",
+                        "geocode": geocode_result
+                    }))
+                }
+            };
+            let ambulance_impact = engine.warsaw_graph.ambulance_impact(
+                &engine.database,
+                &footprint.street,
+                &footprint.edge_ids,
+                footprint.blocks_vehicle,
+            )?;
+            Ok(json!({
+                "found": true,
+                "proposed": {
+                    "street": footprint.street,
+                    "cross_street": footprint.geocode["cross_street"],
+                    "hazard_type": parsed_args.hazard_type,
+                    "radius_m": footprint.radius_m,
+                    "blocks_foot": footprint.blocks_foot,
+                    "blocks_vehicle": footprint.blocks_vehicle,
+                    "affected_edges_count": footprint.edge_ids.len(),
+                    "is_major_road": footprint.is_major_road
+                },
+                "summary_pl": ambulance_impact["summary_pl"],
+                "ambulance_impact": ambulance_impact
+            }))
+        }
+        "ambulance_coverage" => engine.warsaw_graph.ambulance_coverage(&engine.database),
         "clear_blockade" => {
             let parsed_args: ClearBlockadeArgs = serde_json::from_value(arguments)?;
             let (cleared_blockade, backup_path, audit_hash) = engine.database.clear_blockade(
@@ -745,6 +831,23 @@ fn tool_definitions() -> Value {
                     "blocks_foot": { "type": "boolean" },
                     "blocks_vehicle": { "type": "boolean" },
                     "confidence": { "type": "number" }
+                },
+                "required": ["street", "hazard_type"]
+            }
+        },
+        {
+            "name": "impact_preview",
+            "description": "Read-only preview of add_blockade: how the proposed closure changes ambulance access from the nearest hospitals (crossings losing access, minutes of delay, crossings pushed past the 8-minute target, worst places with OSM citations). Writes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "street": { "type": "string" },
+                    "cross_street": { "type": "string" },
+                    "hazard_type": { "type": "string" },
+                    "severity": { "type": "string", "enum": ["blocked_all", "vehicle_blocked", "passable"] },
+                    "radius_m": { "type": "number" },
+                    "blocks_foot": { "type": "boolean" },
+                    "blocks_vehicle": { "type": "boolean" }
                 },
                 "required": ["street", "hazard_type"]
             }
@@ -1293,6 +1396,53 @@ mod tests {
     }
 
     #[test]
+    fn test_impact_preview_is_read_only_and_covers_the_same_edges_as_add_blockade() {
+        let (engine, test_root_dir) = build_test_engine("impact_preview");
+        let fire_args = json!({
+            "street": "Marszałkowska",
+            "hazard_type": "fire",
+            "source_tier": "responder"
+        });
+        let audit_before = dispatch_tool(&engine, "verify_blackbox", json!({})).unwrap();
+
+        let preview = dispatch_tool(&engine, "impact_preview", fire_args.clone()).unwrap();
+        assert_eq!(preview["found"], true);
+        assert_eq!(preview["ambulance_impact"]["available"], true);
+        assert!(preview["summary_pl"]
+            .as_str()
+            .unwrap()
+            .starts_with("Zamknięcie: Marszałkowska."));
+        let preview_bytes = serde_json::to_string(&preview).unwrap().len();
+        assert!(preview_bytes < 1600, "preview too large for the model: {preview_bytes} bytes");
+
+        let audit_after = dispatch_tool(&engine, "verify_blackbox", json!({})).unwrap();
+        assert_eq!(audit_after["total_entries"], audit_before["total_entries"]);
+        assert_eq!(audit_after["backups_count"], audit_before["backups_count"]);
+        assert!(engine.database.list_blockades(true).unwrap().is_empty());
+
+        let saved = dispatch_tool(&engine, "add_blockade", fire_args).unwrap();
+        assert_eq!(saved["saved"], true);
+        assert_eq!(
+            preview["proposed"]["affected_edges_count"],
+            saved["blockade"]["edges_count"]
+        );
+
+        let unknown = dispatch_tool(
+            &engine,
+            "impact_preview",
+            json!({"street": "Zupełnie Nieznana Aleja", "hazard_type": "fire"}),
+        )
+        .unwrap();
+        assert_eq!(unknown["found"], false);
+
+        let coverage = dispatch_tool(&engine, "ambulance_coverage", json!({})).unwrap();
+        assert_eq!(coverage["hospitals"], 1);
+        assert_eq!(coverage["active_blockades"], 1);
+
+        let _ = fs::remove_dir_all(test_root_dir);
+    }
+
+    #[test]
     fn test_check_conflicts_corroboration_and_unknown_street() {
         let (engine, test_root_dir) = build_test_engine("conflicts");
 
@@ -1674,6 +1824,14 @@ mod tests {
     #[test]
     fn test_fast_cpu_ocr_pipeline_without_vlm() {
         let (engine, test_root_dir) = build_test_engine("ocr");
+        // The app reads with data/tessdata (pol+eng); the bare system model scores this blocky
+        // font below the OCR confidence cut-off.
+        let repo_tessdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/tessdata");
+        let test_tessdata = test_root_dir.join("data").join("tessdata");
+        fs::create_dir_all(&test_tessdata).unwrap();
+        for model_file in fs::read_dir(&repo_tessdata).into_iter().flatten().flatten() {
+            fs::copy(model_file.path(), test_tessdata.join(model_file.file_name())).unwrap();
+        }
 
         let pbm_banner = build_bitmap_banner("APTEKA");
         let pbm_file_path = test_root_dir.join("sign.pbm");

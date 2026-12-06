@@ -12,12 +12,14 @@ type DashboardServer struct {
 	config     ServerConfig
 	database   *sql.DB
 	engineCall func(ctx context.Context, toolName string, arguments any) ([]byte, error)
+	agent      *agentBridge
 }
 
 func newDashboardServer(config ServerConfig, database *sql.DB) *DashboardServer {
 	server := &DashboardServer{
 		config:   config,
 		database: database,
+		agent:    newAgentBridge(config),
 	}
 	server.engineCall = server.callRustEngineCLI
 	return server
@@ -34,9 +36,11 @@ func (server *DashboardServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/photo", server.handlePhotoUpload)
 	mux.HandleFunc("POST /api/route", server.handleRoute)
 	mux.HandleFunc("POST /api/find-nearest", server.handleFindNearest)
+	mux.HandleFunc("GET /api/ambulance-coverage", server.handleAmbulanceCoverage)
+	mux.HandleFunc("POST /api/chat", server.handleChat)
+	mux.HandleFunc("POST /api/chat/permission", server.handleChatPermission)
 	mux.HandleFunc("GET /api/blackbox/export", server.handleBlackBoxExport)
 	mux.HandleFunc("GET /api/backup/db", server.handleDatabaseBackup)
-	mux.HandleFunc("GET /route/{id}/print", server.handleRouteCard)
 	mux.HandleFunc("GET /api/demo/reports", server.handleDemoReports)
 	mux.HandleFunc("POST /api/demo/replay", server.handleDemoReplay)
 	mux.HandleFunc("/", server.handleRootOrStatic)
@@ -97,6 +101,7 @@ func (server *DashboardServer) handleRootOrStatic(writer http.ResponseWriter, re
 			"POST /api/photo",
 			"POST /api/route",
 			"POST /api/find-nearest",
+			"POST /api/chat",
 		},
 	})
 }

@@ -41,6 +41,74 @@ func TestReportValidationAndDefaults(t *testing.T) {
 	}
 }
 
+func TestReportAttachesAmbulanceImpactWhenPermissionRequired(t *testing.T) {
+	server, _, _ := setupTestDashboard(t)
+	engine := installFakeEngine(server, "")
+	engine.byTool = map[string]string{
+		"add_blockade":   `{"saved":false,"permission_required":true,"reason":"Główna arteria"}`,
+		"impact_preview": `{"found":true,"summary_pl":"Zamknięcie: Marszałkowska. 2 skrzyżowania tracą dojazd karetki."}`,
+	}
+	rec := serve(server, http.MethodPost, "/api/report", strings.NewReader(`{"street":"Marszałkowska","hazard_type":"fire"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	out := decodeJSON(t, rec)
+	if out["permission_required"] != true || out["reason"] != "Główna arteria" {
+		t.Fatalf("engine result must pass through unchanged: %#v", out)
+	}
+	if out["ambulance_impact_pl"] != "Zamknięcie: Marszałkowska. 2 skrzyżowania tracą dojazd karetki." {
+		t.Fatalf("impact preview missing: %#v", out)
+	}
+	if strings.Join(engine.tools, ",") != "add_blockade,impact_preview" {
+		t.Fatalf("unexpected engine calls: %v", engine.tools)
+	}
+	if engine.lastArgs["street"] != "Marszałkowska" || engine.lastArgs["hazard_type"] != "fire" {
+		t.Fatalf("preview must use the report's own arguments: %#v", engine.lastArgs)
+	}
+
+	engine.tools = nil
+	engine.failTool = "impact_preview"
+	rec = serve(server, http.MethodPost, "/api/report", strings.NewReader(`{"street":"Marszałkowska","hazard_type":"fire"}`))
+	out = decodeJSON(t, rec)
+	if rec.Code != http.StatusOK || out["permission_required"] != true {
+		t.Fatalf("a failed preview must not fail the report: %d %#v", rec.Code, out)
+	}
+	if _, present := out["ambulance_impact_pl"]; present {
+		t.Fatalf("failed preview must not invent a summary: %#v", out)
+	}
+
+	engine.tools = nil
+	engine.byTool["add_blockade"] = `{"saved":true,"blockade":{"id":4}}`
+	serve(server, http.MethodPost, "/api/report", strings.NewReader(`{"street":"Tamka","hazard_type":"fire"}`))
+	if strings.Join(engine.tools, ",") != "add_blockade" {
+		t.Fatalf("saved reports need no preview: %v", engine.tools)
+	}
+}
+
+func TestAmbulanceCoverageIsCompactedAndErrorsAreReported(t *testing.T) {
+	server, _, _ := setupTestDashboard(t)
+	engine := installFakeEngine(server, "{\n  \"hospitals\": 24,\n  \"cut_off_edge_ids\": [\n    \"e_1_0\"\n  ]\n}\n")
+	rec := serve(server, http.MethodGet, "/api/ambulance-coverage", nil)
+	if rec.Code != http.StatusOK || engine.lastTool != "ambulance_coverage" {
+		t.Fatalf("expected 200 from ambulance_coverage, got %d via %q", rec.Code, engine.lastTool)
+	}
+	if got := rec.Body.String(); got != `{"hospitals":24,"cut_off_edge_ids":["e_1_0"]}` {
+		t.Fatalf("coverage not compacted: %q", got)
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("wrong content type %q", rec.Header().Get("Content-Type"))
+	}
+
+	engine.response = "not json"
+	if rec := serve(server, http.MethodGet, "/api/ambulance-coverage", nil); rec.Code != http.StatusBadGateway {
+		t.Fatalf("invalid engine output must be 502, got %d", rec.Code)
+	}
+	engine.err = errors.New("engine down")
+	if rec := serve(server, http.MethodGet, "/api/ambulance-coverage", nil); rec.Code != http.StatusBadGateway {
+		t.Fatalf("engine failure must be 502, got %d", rec.Code)
+	}
+}
+
 func TestReportBodyTooLarge(t *testing.T) {
 	server, _, _ := setupTestDashboard(t)
 	engine := installFakeEngine(server, `{}`)

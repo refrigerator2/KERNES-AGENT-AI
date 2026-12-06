@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"testing"
@@ -31,6 +32,9 @@ type fakeEngine struct {
 	lastArgs map[string]any
 	response string
 	err      error
+	byTool   map[string]string // per-tool response, overrides response
+	failTool string            // this tool returns an error, others succeed
+	tools    []string          // every tool called, in order
 }
 
 func installFakeEngine(server *DashboardServer, response string) *fakeEngine {
@@ -38,11 +42,18 @@ func installFakeEngine(server *DashboardServer, response string) *fakeEngine {
 	server.engineCall = func(_ context.Context, toolName string, arguments any) ([]byte, error) {
 		engine.calls++
 		engine.lastTool = toolName
+		engine.tools = append(engine.tools, toolName)
 		raw, _ := json.Marshal(arguments)
 		engine.lastArgs = nil
 		_ = json.Unmarshal(raw, &engine.lastArgs)
 		if engine.err != nil {
 			return nil, engine.err
+		}
+		if toolName == engine.failTool {
+			return nil, errors.New(toolName + " failed")
+		}
+		if response, ok := engine.byTool[toolName]; ok {
+			return []byte(response), nil
 		}
 		return []byte(engine.response), nil
 	}

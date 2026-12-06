@@ -16,6 +16,8 @@ type ServerConfig struct {
 	DemoReportsPath  string
 	OllamaHost       string
 	OllamaModel      string
+	AgentPython      string
+	AgentScript      string
 }
 
 func loadConfigFromEnv() ServerConfig {
@@ -36,6 +38,8 @@ func loadConfigFromEnv() ServerConfig {
 		// Same defaults as agent/: the model runs on this machine (or a LAN GPU box), never in the cloud.
 		OllamaHost:  strings.TrimRight(envOrDefault("OLLAMA_HOST", "http://127.0.0.1:11434"), "/"),
 		OllamaModel: envOrDefault("OLLAMA_MODEL", "qwen2.5:7b"),
+		AgentPython: envOrDefault("CRISIS_AGENT_PYTHON", filepath.Join(repoRoot, "agent", ".venv", "bin", "python")),
+		AgentScript: envOrDefault("CRISIS_AGENT_SCRIPT", filepath.Join(repoRoot, "agent", "acp_agent.py")),
 	}
 }
 

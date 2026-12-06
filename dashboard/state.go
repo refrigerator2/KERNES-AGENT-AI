@@ -96,7 +96,7 @@ func (server *DashboardServer) handlePOIs(writer http.ResponseWriter, request *h
 	category := strings.TrimSpace(request.URL.Query().Get("category"))
 	limit := 200
 	if rawLimit := request.URL.Query().Get("limit"); rawLimit != "" {
-		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 500 {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 2000 {
 			limit = parsed
 		}
 	}
