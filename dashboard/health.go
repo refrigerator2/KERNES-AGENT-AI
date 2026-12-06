@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 )
+
+const ollamaHealthTimeout = 5 * time.Second
 
 type ollamaStatus struct {
 	Reachable bool   `json:"reachable"`
@@ -15,8 +18,9 @@ type ollamaStatus struct {
 
 // checkOllama asks the local Ollama server which models are pulled. Only OLLAMA_HOST is contacted.
 func (server *DashboardServer) checkOllama(ctx context.Context) ollamaStatus {
-	status := ollamaStatus{Model: server.config.OllamaModel}
-	checkCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	wantModel := strings.TrimSpace(server.config.OllamaModel)
+	status := ollamaStatus{Model: wantModel}
+	checkCtx, cancel := context.WithTimeout(ctx, ollamaHealthTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(checkCtx, http.MethodGet, server.config.OllamaHost+"/api/tags", nil)
 	if err != nil {
@@ -40,7 +44,7 @@ func (server *DashboardServer) checkOllama(ctx context.Context) ollamaStatus {
 		return status
 	}
 	for _, model := range tags.Models {
-		if model.Name == status.Model || model.Name == status.Model+":latest" {
+		if model.Name == wantModel || model.Name == wantModel+":latest" || strings.TrimSuffix(model.Name, ":latest") == wantModel {
 			status.ModelOK = true
 			break
 		}

@@ -27,72 +27,50 @@ func computeAuditHash(prevHash, timestamp, action, paramsJSON, resultSummary str
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
-func (server *DashboardServer) verifyBlackBoxChain(ctx context.Context) (BlackBoxStatus, error) {
-	rows, err := server.database.QueryContext(
-		ctx,
-		`SELECT id, timestamp, action, params_json, result_summary, prev_hash, entry_hash
-		 FROM audit_log ORDER BY id ASC`,
-	)
-	if err != nil {
-		return BlackBoxStatus{}, fmt.Errorf("verify audit_log: %w", err)
-	}
-	defer rows.Close()
-
+func verifyAuditEntries(entries []AuditLogRecord) BlackBoxStatus {
 	expectedPrevHash := strings.Repeat("0", 64)
 	headHash := expectedPrevHash
-	totalEntries := 0
-
-	for rows.Next() {
-		var (
-			id            int64
-			timestamp     string
-			action        string
-			paramsJSON    string
-			resultSummary string
-			prevHash      string
-			entryHash     string
-		)
-		if err := rows.Scan(&id, &timestamp, &action, &paramsJSON, &resultSummary, &prevHash, &entryHash); err != nil {
-			return BlackBoxStatus{}, fmt.Errorf("scan audit_log verification row: %w", err)
-		}
-		totalEntries++
-		expectedEntryHash := computeAuditHash(prevHash, timestamp, action, paramsJSON, resultSummary)
-		if prevHash != expectedPrevHash || entryHash != expectedEntryHash {
-			brokenID := id
+	for i, entry := range entries {
+		expectedEntryHash := computeAuditHash(entry.PrevHash, entry.Timestamp, entry.Action, entry.ParamsJSON, entry.ResultSummary)
+		if entry.PrevHash != expectedPrevHash || entry.EntryHash != expectedEntryHash {
+			brokenID := entry.ID
 			return BlackBoxStatus{
 				Valid:        false,
-				TotalEntries: totalEntries,
+				TotalEntries: i + 1,
 				BrokenID:     &brokenID,
 				HeadHash:     headHash,
-			}, nil
+			}
 		}
-		expectedPrevHash = entryHash
-		headHash = entryHash
-	}
-	if err := rows.Err(); err != nil {
-		return BlackBoxStatus{}, err
+		expectedPrevHash = entry.EntryHash
+		headHash = entry.EntryHash
 	}
 	return BlackBoxStatus{
 		Valid:        true,
-		TotalEntries: totalEntries,
+		TotalEntries: len(entries),
 		BrokenID:     nil,
 		HeadHash:     headHash,
-	}, nil
+	}
+}
+
+func (server *DashboardServer) verifyBlackBoxChain(ctx context.Context) (BlackBoxStatus, error) {
+	entries, err := server.queryAuditLog(ctx, `SELECT id, timestamp, actor, action, params_json, result_summary, prev_hash, entry_hash
+		 FROM audit_log ORDER BY id ASC`)
+	if err != nil {
+		return BlackBoxStatus{}, fmt.Errorf("verify audit_log: %w", err)
+	}
+	return verifyAuditEntries(entries), nil
 }
 
 // handleBlackBoxExport downloads the full audit_log with its verification result, e.g. to save on a USB stick.
+// Verification is computed in memory from the same snapshot as entries so concurrent writes cannot cause mismatch.
 func (server *DashboardServer) handleBlackBoxExport(writer http.ResponseWriter, request *http.Request) {
-	verification, err := server.verifyBlackBoxChain(request.Context())
-	if err != nil {
-		writeJSON(writer, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
 	entries, err := server.queryAuditLog(request.Context(), `SELECT id, timestamp, actor, action, params_json, result_summary, prev_hash, entry_hash
 		 FROM audit_log ORDER BY id ASC`)
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	verification := verifyAuditEntries(entries)
 	exportedAt := time.Now().UTC()
 	filename := "blackbox-" + exportedAt.Format("20060102-150405") + ".json"
 	writer.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)

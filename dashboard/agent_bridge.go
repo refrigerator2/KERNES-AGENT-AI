@@ -41,10 +41,11 @@ type rpcMessage struct {
 type agentEvent map[string]any
 
 type agentProcess struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	writeMu sync.Mutex
-	done    chan struct{}
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	writeMu     sync.Mutex
+	stdinClosed bool
+	done        chan struct{}
 }
 
 func (p *agentProcess) send(frame any) error {
@@ -54,8 +55,20 @@ func (p *agentProcess) send(frame any) error {
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	if p.stdinClosed {
+		return errAgentExited
+	}
 	_, err = p.stdin.Write(append(line, '\n'))
 	return err
+}
+
+func (p *agentProcess) closeStdin() {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if !p.stdinClosed {
+		p.stdinClosed = true
+		_ = p.stdin.Close()
+	}
 }
 
 type chatListener struct {
@@ -125,11 +138,13 @@ func (b *agentBridge) ensureStarted(ctx context.Context) (*agentProcess, error) 
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
 		return nil, fmt.Errorf("start agent %s: %w", b.command[len(b.command)-1], err)
 	}
 	proc := &agentProcess{cmd: cmd, stdin: stdin, done: make(chan struct{})}
 	go func() {
 		b.readLoop(proc, stdout)
+		proc.closeStdin()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		close(proc.done)
@@ -142,6 +157,7 @@ func (b *agentBridge) ensureStarted(ctx context.Context) (*agentProcess, error) 
 		"clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}},
 		"clientInfo":         map[string]string{"name": "nawigator-dashboard", "version": "0.1.0"},
 	}); err != nil {
+		proc.closeStdin()
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("initialize agent: %w", err)
 	}
@@ -150,6 +166,18 @@ func (b *agentBridge) ensureStarted(ctx context.Context) (*agentProcess, error) 
 	b.mu.Unlock()
 	log.Printf("[dashboard] agent started (pid %d)", cmd.Process.Pid)
 	return proc, nil
+}
+
+func (b *agentBridge) close() {
+	b.mu.Lock()
+	proc := b.proc
+	b.proc = nil
+	b.mu.Unlock()
+	if proc != nil {
+		proc.closeStdin()
+		_ = proc.cmd.Process.Kill()
+		<-proc.done
+	}
 }
 
 func (b *agentBridge) call(ctx context.Context, proc *agentProcess, method string, params any) (json.RawMessage, error) {
@@ -267,9 +295,10 @@ func (b *agentBridge) handleUpdate(params json.RawMessage) {
 func (b *agentBridge) handlePermission(proc *agentProcess, msg rpcMessage) {
 	var request struct {
 		SessionID string `json:"sessionId"`
-		ToolCall  struct {
+		ToolCall struct {
 			ToolCallID string `json:"toolCallId"`
 			Title      string `json:"title"`
+			RawInput   any    `json:"rawInput"`
 			Content    []struct {
 				Content struct {
 					Type string `json:"type"`
@@ -303,6 +332,9 @@ func (b *agentBridge) handlePermission(proc *agentProcess, msg rpcMessage) {
 		}
 		if len(impact) > 0 {
 			event["impact"] = strings.Join(impact, "\n")
+		}
+		if request.ToolCall.RawInput != nil {
+			event["args"] = request.ToolCall.RawInput
 		}
 		// Deliver permission prompts with a blocking select so a full stream buffer never hides an approval dialog.
 		delivered := false

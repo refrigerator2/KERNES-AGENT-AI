@@ -44,8 +44,8 @@ func (server *DashboardServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/demo/reports", server.handleDemoReports)
 	mux.HandleFunc("POST /api/demo/replay", server.handleDemoReplay)
 	mux.HandleFunc("/", server.handleRootOrStatic)
-	// No CORS: the UI is served from this origin, so other sites must not be able to POST blockades.
-	return mux
+	// Reject cross-site state-changing requests (CSRF) while allowing same-origin UI and local CLI calls.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (server *DashboardServer) handleHealth(writer http.ResponseWriter, request *http.Request) {

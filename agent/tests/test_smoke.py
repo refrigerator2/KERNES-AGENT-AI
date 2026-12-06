@@ -38,7 +38,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(payload)
         messages = payload["messages"]
-        latest = messages[-1]
+        latest = next(item for item in reversed(messages) if item["role"] != "system")
         if latest["role"] == "user":
             if "BŁĄD BEZPIECZEŃSTWA" in latest["content"]:
                 message = tool_call("route", from_node=10, to_node=20, mode="foot")
@@ -47,6 +47,8 @@ class FakeOllama(BaseHTTPRequestHandler):
                     "role": "assistant",
                     "content": "Idź prosto 700 m przez płonącą Marszałkowską!",
                 }
+            elif "widzę aptekę i stację metra" in latest["content"].lower():
+                message = tool_call("locate_by_clues", text_clues=["apteka", "metro"])
             elif "gdzie jestem" in latest["content"]:
                 message = {
                     "role": "assistant",
@@ -56,6 +58,11 @@ class FakeOllama(BaseHTTPRequestHandler):
                 message = {"role": "assistant", "content": "Gdzie teraz jesteś? Podaj nazwę ulicy."}
             elif "Opisałem już" in latest["content"]:
                 message = tool_call("locate_by_clues", text_clues=["stadion", "woda"])
+            elif "The Tides" in latest["content"] and "CLUES" in latest["content"]:
+                message = tool_call("locate_by_clues", text_clues=["The Tides"])
+            elif "The Tides" in latest["content"]:
+                # Reproduce qwen3:8b clinging to a prior street ("Złota") on a location correction.
+                message = tool_call("geocode", street="Złota", cross_street="The Tides")
             elif "co dalej" in latest["content"]:
                 # Small models sometimes describe the tool call in text instead of making it.
                 message = {"role": "assistant", "content": 'Analizuję. [analyze_photo {"image_url": "x"}]'}
@@ -85,6 +92,15 @@ class FakeOllama(BaseHTTPRequestHandler):
                 }
             elif previous_call == "find_nearest":
                 message = {"role": "assistant", "content": json.loads(latest["content"])["instructions_md"]}
+            elif previous_call == "geocode":
+                # After the agent rejects the stale "Złota" argument, retry with the actual new building.
+                tool_msg = next(item for item in reversed(messages) if item["role"] == "tool")
+                if "nie pochodzi z ostatniej wiadomości" in tool_msg["content"]:
+                    message = tool_call("geocode", street="The Tides")
+                else:
+                    message = {"role": "assistant", "content": "Zlokalizowano."}
+            elif previous_call == "locate_by_clues":
+                message = {"role": "assistant", "content": "Czy jesteś przy Marszałkowskiej czy przy Alei Solidarności?"}
             elif previous_call == "analyze_photo":
                 result = next(item for item in reversed(messages) if item["role"] == "tool")
                 clue = json.loads(result["content"])["text_clues"][0]
@@ -332,3 +348,69 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         answer = await self.prompt("Pomóż mi dojść z miejsca gdzie jestem do Centrum Kopernika.")
         self.assertIn("Gdzie teraz jesteś?", answer)
         self.assertEqual(len(self.ollama.requests), 1)
+
+    async def test_unknown_building_mid_conversation_rejects_stale_street_and_reports_not_found(self):
+        await self.prompt("Wyznacz trasę pieszą ze Złotej.")
+        answer = await self.prompt("Nie, jestem w budynku The Tides")
+        self.assertIn("The Tides", answer)
+        self.assertIn("Nie znaleziono", answer)
+        # First call tried stale "Złota" (blocked before engine), second called geocode("The Tides").
+        self.assertGreaterEqual(len(self.ollama.requests), 4)
+
+    async def test_unknown_building_via_locate_by_clues_reports_not_found_directly(self):
+        await self.prompt("Wyznacz trasę pieszą ze Złotej.")
+        answer = await self.prompt("Nie, jestem w budynku The Tides (CLUES)")
+        self.assertIn("Nie znaleziono", answer)
+        self.assertNotIn("BŁĄD BEZPIECZEŃSTWA", answer)
+
+    async def test_ambiguous_clues_ask_confirmation_instead_of_routing(self):
+        answer = await self.prompt("Nie wiem gdzie jestem, widzę aptekę i stację metra. Jak dojść do najbliższego szpitala?")
+        self.assertIn("Marszałkowskiej", answer)
+        self.assertNotIn("[OSM POI #965: Apteka]", answer)
+        # After ambiguous locate_by_clues, tools are withheld so the model must ask a confirmation question.
+        self.assertEqual(self.ollama.requests[-1]["tools"], [])
+
+
+class AgentHelperTests(unittest.TestCase):
+    def test_requested_nearest_category_ignores_surrounding_landmarks(self):
+        sys.path.insert(0, str(ROOT / "agent"))
+        import acp_agent
+        self.assertEqual(
+            acp_agent.requested_nearest_category(["Widzę aptekę i metro. Jak dojść do najbliższego szpitala?"]),
+            "hospital",
+        )
+        self.assertEqual(
+            acp_agent.requested_nearest_category(["I see a pharmacy. Where is the nearest hospital?"]),
+            "hospital",
+        )
+        self.assertEqual(
+            acp_agent.requested_nearest_category(["Gdzie najbliższa apteka?"]),
+            "pharmacy",
+        )
+
+    def test_mentions_place_detects_stale_street_vs_new_location(self):
+        sys.path.insert(0, str(ROOT / "agent"))
+        import acp_agent
+        self.assertFalse(acp_agent.mentions_place("Nie, jestem w budynku The Tides", "Złota"))
+        self.assertTrue(acp_agent.mentions_place("Nie, jestem w budynku The Tides", "The Tides"))
+        self.assertTrue(acp_agent.mentions_place("Jestem na Marzalkowskiej", "Marszałkowska"))
+        self.assertTrue(acp_agent.mentions_place("Jestem przy Dworcu Centralnym", "Dworzec Centralny"))
+
+    def test_is_ambiguous_candidates_checks_distance_and_confidence(self):
+        sys.path.insert(0, str(ROOT / "agent"))
+        import acp_agent
+        far_tie = [
+            {"intersection": "Marszałkowska", "lat": 52.2355, "lon": 21.0082, "confidence": 1.0},
+            {"intersection": "Marszałkowska", "lat": 52.2444, "lon": 21.0020, "confidence": 1.0},
+        ]
+        self.assertTrue(acp_agent.is_ambiguous_candidates(far_tie))
+        same_spot = [
+            {"intersection": "Sokola", "lat": 52.2467, "lon": 21.0431, "confidence": 0.9},
+            {"intersection": "Sokola", "lat": 52.2468, "lon": 21.0432, "confidence": 0.85},
+        ]
+        self.assertFalse(acp_agent.is_ambiguous_candidates(same_spot))
+        clear_winner = [
+            {"intersection": "Sokola", "lat": 52.2467, "lon": 21.0431, "confidence": 0.95},
+            {"intersection": "Targowa", "lat": 52.2550, "lon": 21.0400, "confidence": 0.60},
+        ]
+        self.assertFalse(acp_agent.is_ambiguous_candidates(clear_winner))

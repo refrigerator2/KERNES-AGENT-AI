@@ -596,12 +596,16 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                     }))
                 }
             };
-            let ambulance_impact = engine.warsaw_graph.ambulance_impact(
+            let mut ambulance_impact = engine.warsaw_graph.ambulance_impact(
                 &engine.database,
                 &footprint.street,
                 &footprint.edge_ids,
                 footprint.blocks_vehicle,
             )?;
+            let summary_pl = ambulance_impact
+                .as_object_mut()
+                .and_then(|obj| obj.remove("summary_pl"))
+                .unwrap_or(Value::Null);
             Ok(json!({
                 "found": true,
                 "proposed": {
@@ -614,7 +618,7 @@ fn dispatch_tool(engine: &Engine, tool_name: &str, arguments: Value) -> Result<V
                     "affected_edges_count": footprint.edge_ids.len(),
                     "is_major_road": footprint.is_major_road
                 },
-                "summary_pl": ambulance_impact["summary_pl"],
+                "summary_pl": summary_pl,
                 "ambulance_impact": ambulance_impact
             }))
         }

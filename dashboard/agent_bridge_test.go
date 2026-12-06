@@ -64,6 +64,7 @@ func TestFakeACPAgentProcess(t *testing.T) {
 
 func TestChatStreamsAgentTurnAndForwardsPermission(t *testing.T) {
 	server, _, _ := setupTestDashboard(t)
+	t.Cleanup(server.agent.close)
 	server.agent.command = []string{os.Args[0], "-test.run=^TestFakeACPAgentProcess$"}
 	server.agent.env = append(os.Environ(), "FAKE_ACP_AGENT=1")
 	httpServer := httptest.NewServer(server.routes())

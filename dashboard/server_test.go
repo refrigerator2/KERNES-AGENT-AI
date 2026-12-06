@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,5 +107,35 @@ func TestGetOnWriteEndpointsNeverReachesEngine(t *testing.T) {
 	}
 	if engine.calls != 0 {
 		t.Fatalf("GET requests triggered %d engine calls", engine.calls)
+	}
+}
+
+func TestHealthDetectsReachableOllamaAndModel(t *testing.T) {
+	fakeOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5vl:3b"},{"name":"qwen3:8b"}]}`))
+	}))
+	defer fakeOllama.Close()
+
+	server, _, _ := setupTestDashboard(t)
+	server.config.OllamaHost = fakeOllama.URL
+	server.config.OllamaModel = "qwen3:8b"
+
+	rec := serve(server, http.MethodGet, "/api/health", nil)
+	out := decodeJSON(t, rec)
+	ollama, _ := out["ollama"].(map[string]any)
+	if ollama["reachable"] != true || ollama["model_ok"] != true {
+		t.Fatalf("expected reachable + model_ok for qwen3:8b, got %v", ollama)
+	}
+
+	server.config.OllamaModel = "missing:7b"
+	rec = serve(server, http.MethodGet, "/api/health", nil)
+	out = decodeJSON(t, rec)
+	ollama, _ = out["ollama"].(map[string]any)
+	if ollama["reachable"] != true || ollama["model_ok"] != false {
+		t.Fatalf("expected reachable + model_ok=false for missing model, got %v", ollama)
 	}
 }

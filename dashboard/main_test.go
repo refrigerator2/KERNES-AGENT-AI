@@ -341,16 +341,17 @@ func TestRouteAndFindNearestValidationAndDelegation(t *testing.T) {
 func TestReportForcesCitizenTierAndNoCORS(t *testing.T) {
 	server, _, _ := setupTestDashboard(t)
 	var lastArgs map[string]any
+	calls := 0
 	server.engineCall = func(_ context.Context, _ string, arguments any) ([]byte, error) {
+		calls++
 		raw, _ := json.Marshal(arguments)
 		_ = json.Unmarshal(raw, &lastArgs)
 		return []byte(`{"saved":false,"permission_required":true}`), nil
 	}
 
-	// A client claiming to be a responder must not bypass the engine's major-road permission gate.
+	// Same-origin client claiming to be a responder must not bypass the engine's major-road permission gate.
 	req := httptest.NewRequest(http.MethodPost, "/api/report",
 		strings.NewReader(`{"street":"Marszałkowska","hazard_type":"fire","source_tier":"responder"}`))
-	req.Header.Set("Origin", "http://evil.example")
 	rec := httptest.NewRecorder()
 	server.routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -361,6 +362,23 @@ func TestReportForcesCitizenTierAndNoCORS(t *testing.T) {
 	}
 	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("expected no CORS header, got %q", got)
+	}
+
+	// Cross-origin POST must be blocked by CrossOriginProtection without reaching the engine.
+	callsBefore := calls
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/report",
+		strings.NewReader(`{"street":"Marszałkowska","hazard_type":"fire"}`))
+	crossReq.Header.Set("Origin", "http://evil.example")
+	crossRec := httptest.NewRecorder()
+	server.routes().ServeHTTP(crossRec, crossReq)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d: %s", crossRec.Code, crossRec.Body.String())
+	}
+	if got := crossRec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected no CORS header on cross-origin rejection, got %q", got)
+	}
+	if calls != callsBefore {
+		t.Fatalf("cross-origin POST reached engine (%d -> %d)", callsBefore, calls)
 	}
 }
 

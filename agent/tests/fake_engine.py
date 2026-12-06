@@ -28,9 +28,35 @@ def find_nearest(category: str, mode: str) -> dict:
 
 
 @engine.tool()
+def geocode(street: str, cross_street: str | None = None) -> dict:
+    """Resolve a street name for smoke tests."""
+    if street.lower() == "the tides":
+        return {
+            "found": False,
+            "error": "Nie znaleziono ulicy ani obiektu pasującego do 'The Tides'. Podaj nazwę ulicy lub pobliski punkt orientacyjny.",
+        }
+    return {"found": True, "street": street, "node_id": 10}
+
+
+@engine.tool()
 def locate_by_clues(text_clues: list[str]) -> dict:
     """Locate the described view."""
-    assert "stadion" in text_clues, text_clues
+    lowered = [clue.lower() for clue in text_clues]
+    if any("tides" in clue for clue in lowered):
+        return {
+            "found": False,
+            "candidates": [],
+            "message": "Nie znaleziono pasującego skupiska obiektów w promieniu wyszukiwania.",
+        }
+    if any("metro" in clue for clue in lowered):
+        return {
+            "found": True,
+            "candidates": [
+                {"intersection": "Marszałkowska", "node_id": 81, "lat": 52.2355, "lon": 21.0082, "confidence": 1.0},
+                {"intersection": "Aleja Solidarności", "node_id": 82, "lat": 52.2444, "lon": 21.0020, "confidence": 1.0},
+            ],
+        }
+    assert "stadion" in lowered, text_clues
     return {"found": True, "candidates": [{"intersection": "Sokola", "node_id": 77}]}
 
 

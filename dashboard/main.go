@@ -22,6 +22,7 @@ func main() {
 	defer database.Close()
 
 	server := newDashboardServer(config, database)
+	defer server.agent.close()
 	httpServer := &http.Server{
 		Addr:              config.ListenAddr,
 		Handler:           server.routes(),

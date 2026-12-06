@@ -14,6 +14,8 @@
     activeMode: "foot",
     selectedHazard: "fire",
     activeRoutePayload: null,
+    activeRouteId: null,
+    pendingFormRoute: false,
     ocrHighlight: null,
     layers: {
       blockades: true,
@@ -920,6 +922,21 @@
       .replaceAll('"', "&quot;");
   }
 
+  // Always escape HTML first so assistant markdown can never inject markup.
+  function renderChatMarkdown(text) {
+    return escapeHtml(text)
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  }
+
+  function parseDistanceMeters(text) {
+    if (!text) return 0;
+    const clean = String(text).replace(/\s/g, "").replace(",", ".");
+    const value = parseFloat(clean);
+    if (Number.isNaN(value)) return 0;
+    return /km/i.test(clean) ? value * 1000 : value;
+  }
+
   function formatDistance(meters) {
     if (meters == null || Number.isNaN(meters)) return "";
     if (meters < 1000) return `${Math.round(meters / 5) * 5} m`;
@@ -1087,12 +1104,13 @@
     }
     $("route-mode-label").textContent = MODE_NAMES[routeData.mode] || "Pieszo";
 
-    const longest = steps
-      .slice(1)
-      .filter((s) => s.street)
-      .sort((a, b) => parseFloat(b.distance) - parseFloat(a.distance))
-      .slice(0, 2)
-      .map((s) => s.street);
+    const longest = [...new Set(
+      steps
+        .slice(1)
+        .filter((s) => s.street)
+        .sort((a, b) => parseDistanceMeters(b.distance) - parseDistanceMeters(a.distance))
+        .map((s) => s.street)
+    )].slice(0, 2);
     $("route-via").textContent = longest.length ? `Przez ${longest.join(" i ")}` : "";
 
     const alertEl = $("route-alert");
@@ -1125,7 +1143,7 @@
 
     // Where each step starts along the route, so hovering a step can point at it on the map.
     // Steps after an elided "... (+N etapów)" line are measured back from the destination.
-    const meters = steps.map((s) => (s.distance ? parseFloat(s.distance.replace(/\s/g, "").replace(",", ".")) : 0));
+    const meters = steps.map((s) => parseDistanceMeters(s.distance));
     const gapIndex = steps.findIndex((s) => s.skipped);
     const starts = [];
     let acc = 0;
@@ -1253,6 +1271,7 @@
 
     if (data.latest_route && !state.activeRoutePayload) {
       renderRouteCard({
+        route_id: data.latest_route.id,
         from: data.latest_route.from_label,
         to: data.latest_route.to_label,
         mode: data.latest_route.mode,
@@ -1270,13 +1289,34 @@
     fitCoords(route.coords);
   }
 
-  async function refreshState() {
-    const resp = await fetch("/api/state");
-    if (!resp.ok) return;
-    state.dashboard = await resp.json();
+  // Keeps the Trasa card in sync when a newer route arrives from Chat or an external ACP client.
+  function applyDashboardState(nextDashboard, { preserveActiveRoute = false, fromSSE = false } = {}) {
+    const prevRouteId = state.dashboard?.latest_route?.id ?? null;
+    const nextRouteId = nextDashboard?.latest_route?.id ?? null;
+    state.dashboard = nextDashboard;
+
+    if (preserveActiveRoute) {
+      state.activeRouteId = nextRouteId;
+    } else if (nextRouteId !== null && nextRouteId !== prevRouteId && !state.pendingFormRoute) {
+      if (state.activeRoutePayload && state.activeRouteId !== nextRouteId) {
+        state.activeRoutePayload = null;
+        state.activeRouteId = null;
+      }
+    }
+
     renderSidebarState();
     requestRender();
     refreshCoverage();
+
+    if (fromSSE && prevRouteId !== null && nextRouteId !== null && nextRouteId !== prevRouteId && !state.pendingFormRoute) {
+      noteNewRoute();
+    }
+  }
+
+  async function refreshState(opts) {
+    const resp = await fetch("/api/state");
+    if (!resp.ok) return;
+    applyDashboardState(await resp.json(), opts);
   }
 
   function fillDestinationSuggestions() {
@@ -1342,19 +1382,24 @@
     const sse = new EventSource("/api/events");
     sse.addEventListener("state", (event) => {
       try {
-        state.dashboard = JSON.parse(event.data);
         setConnection(true, "Działa bez internetu");
-        renderSidebarState();
-        requestRender();
-        refreshCoverage();
+        applyDashboardState(JSON.parse(event.data), { fromSSE: true });
       } catch (_) {}
     });
     sse.onerror = () => setConnection(false, "Brak połączenia z serwerem mapy");
   }
 
   // Tabs
-  document.querySelectorAll(".tab").forEach((btn) => {
+  const tabButtons = [...document.querySelectorAll(".tab")];
+  tabButtons.forEach((btn, idx) => {
     btn.addEventListener("click", () => selectTab(btn.dataset.tab));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const next = tabButtons[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabButtons.length) % tabButtons.length];
+      selectTab(next.dataset.tab);
+      next.focus();
+    });
   });
 
   function placeTabThumb() {
@@ -1406,6 +1451,7 @@
     $("route-error").hidden = true;
     button.disabled = true;
     button.classList.add("loading");
+    state.pendingFormRoute = true;
     focusStep(null, false);
     try {
       const resp = await fetch(url, {
@@ -1419,16 +1465,21 @@
         return null;
       }
       state.activeRoutePayload = result;
+      state.activeRouteId = result.route_id ?? null;
       state.lastRouteButton = button;
       renderRouteCard(result);
-      await refreshState();
+      await refreshState({ preserveActiveRoute: true });
       noteNewRoute();
-      if (PHONE_LAYOUT.matches) $("panel").classList.add("expanded");
+      if (PHONE_LAYOUT.matches) {
+        $("panel").classList.add("expanded");
+        $("sheet-handle").setAttribute("aria-expanded", "true");
+      }
       return result;
     } catch (_) {
       showRouteError("Serwer mapy nie odpowiada. Sprawdź, czy dashboard działa.");
       return null;
     } finally {
+      state.pendingFormRoute = false;
       button.disabled = false;
       button.classList.remove("loading");
     }
@@ -1465,7 +1516,10 @@
   // Hazard report
   document.querySelectorAll("#hazard-chips .hazard").forEach((chip) => {
     chip.addEventListener("click", () => {
-      document.querySelectorAll("#hazard-chips .hazard").forEach((c) => c.classList.toggle("active", c === chip));
+      document.querySelectorAll("#hazard-chips .hazard").forEach((c) => {
+        c.classList.toggle("active", c === chip);
+        c.setAttribute("aria-checked", String(c === chip));
+      });
       state.selectedHazard = chip.dataset.hazard;
     });
   });
@@ -1631,10 +1685,18 @@
       return `<li id="suggest-${i}" role="option" aria-selected="false">${icon}<span>${highlightMatch(place.name, query)}</span><small>${style ? "Miejsce" : "Ulica"}</small></li>`;
     }).join("");
     const box = input.getBoundingClientRect();
-    suggestList.style.left = `${box.left}px`;
-    suggestList.style.top = `${box.bottom + 6}px`;
-    suggestList.style.width = `${Math.max(box.width, 240)}px`;
+    const width = Math.min(Math.max(box.width, 240), window.innerWidth - 16);
+    const left = Math.min(Math.max(box.left, 8), window.innerWidth - width - 8);
+    suggestList.style.left = `${left}px`;
+    suggestList.style.width = `${width}px`;
     suggestList.hidden = false;
+    const roomBelow = window.innerHeight - box.bottom - 12;
+    const dropHeight = Math.min(suggestList.scrollHeight || 220, 360);
+    if (roomBelow < 150 && box.top > roomBelow) {
+      suggestList.style.top = `${Math.max(8, box.top - Math.min(dropHeight, box.top - 12) - 6)}px`;
+    } else {
+      suggestList.style.top = `${box.bottom + 6}px`;
+    }
     input.setAttribute("aria-expanded", "true");
     setSuggestActive(-1);
   }
@@ -1724,6 +1786,8 @@
 
   async function showToolResultOnMap(name, output) {
     if (name === "route" || name === "find_nearest") {
+      state.activeRoutePayload = null;
+      state.activeRouteId = null;
       await refreshState();
       noteNewRoute();
       return;
@@ -1745,13 +1809,78 @@
     }
   }
 
+  const SEVERITY_NAMES = { low: "Niska", medium: "Średnia", high: "Wysoka", critical: "Krytyczna" };
+  const SOURCE_TIER_NAMES = {
+    official: "Służby",
+    responder: "Ratownik",
+    operator: "Dyspozytor",
+    citizen: "Zgłoszenie mieszkańca",
+  };
+  const DECISION_NAMES = { confirm: "Potwierdź blokadę", clear: "Otwórz drogę" };
+
+  function parsePermissionArgs(event, rawArgsText) {
+    if (event.args && typeof event.args === "object") return event.args;
+    if (!rawArgsText) return null;
+    try {
+      const parsed = JSON.parse(rawArgsText);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function permissionSummaryRows(name, args) {
+    if (!args) return [];
+    const rows = [];
+    if (args.street) {
+      const place = args.cross_street ? `${args.street} / ${args.cross_street}` : args.street;
+      rows.push(["Ulica", place]);
+    }
+    if (args.blockade_id != null) rows.push(["Blokada", `#${args.blockade_id}`]);
+    if (args.hazard_type) rows.push(["Zagrożenie", hazardName(args.hazard_type)]);
+    if (args.decision) rows.push(["Decyzja", DECISION_NAMES[args.decision] || args.decision]);
+    if (args.severity || args.radius_m != null) {
+      const parts = [];
+      if (args.severity) parts.push(SEVERITY_NAMES[args.severity] || args.severity);
+      if (args.radius_m != null) parts.push(`promień ${Math.round(Number(args.radius_m))} m`);
+      rows.push(["Skala", parts.join(" · ")]);
+    }
+    if (typeof args.blocks_foot === "boolean" || typeof args.blocks_vehicle === "boolean") {
+      const blocked = [];
+      if (args.blocks_foot !== false) blocked.push("pieszych");
+      if (args.blocks_vehicle !== false) blocked.push("pojazdy");
+      if (blocked.length) rows.push(["Blokuje", blocked.join(" i ")]);
+    }
+    if (args.source_tier) rows.push(["Źródło", SOURCE_TIER_NAMES[args.source_tier] || args.source_tier]);
+    if (args.reason) rows.push(["Powód", String(args.reason)]);
+    if (args.raw_text && name === "add_blockade") {
+      const desc = String(args.raw_text).trim();
+      rows.push(["Opis", desc.length > 140 ? desc.slice(0, 139) + "…" : desc]);
+    }
+    return rows;
+  }
+
   function permissionCard(event) {
     const [name, ...rest] = (event.title || "").split(" ");
+    const rawArgsText = rest.join(" ").trim();
+    const args = parsePermissionArgs(event, rawArgsText);
+    const rows = permissionSummaryRows(name, args);
+    const rawJson = args ? JSON.stringify(args, null, 2) : rawArgsText;
+    const summaryHtml = rows.length
+      ? `<dl class="permission-summary">${rows
+          .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+          .join("")}</dl>`
+      : "";
+    const detailsHtml = rawJson
+      ? `<details class="permission-raw"><summary>Szczegóły techniczne (JSON)</summary><code>${escapeHtml(rawJson)}</code></details>`
+      : "";
+
     const card = document.createElement("div");
     card.className = "permission-card";
     card.innerHTML = `<strong>Asystent chce zmienić mapę: ${escapeHtml(TOOL_LABELS[name] || name)}</strong>
+      ${summaryHtml}
       ${event.impact ? `<p class="impact">${escapeHtml(event.impact)}</p>` : ""}
-      <code>${escapeHtml(rest.join(" "))}</code>
+      ${detailsHtml}
       <div class="button-row">
         <button class="primary-btn" type="button" data-allow="true">Zatwierdź</button>
         <button class="secondary-btn" type="button" data-allow="false">Odrzuć</button>
@@ -1830,47 +1959,50 @@
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffered = "";
+      const handleEventLine = (line) => {
+        if (!line.trim()) return;
+        const event = JSON.parse(line);
+        if (event.type === "session") {
+          chat.sessionId = event.session_id;
+        } else if (event.type === "message") {
+          answer.classList.remove("typing");
+          answer._raw = (answer._raw || "") + event.text;
+          answer.innerHTML = renderChatMarkdown(answer._raw);
+        } else if (event.type === "tool") {
+          let tool = tools.get(event.id);
+          if (!tool) {
+            const name = (event.title || "").split(" ")[0];
+            tool = { name, el: document.createElement("div") };
+            tool.el.className = "tool-line";
+            tool.el.textContent = TOOL_LABELS[name] || name;
+            chatLog.insertBefore(tool.el, answer);
+            tools.set(event.id, tool);
+          }
+          tool.el.classList.toggle("completed", event.status === "completed");
+          tool.el.classList.toggle("failed", event.status === "failed");
+          if (event.status === "completed") showToolResultOnMap(tool.name, event.output);
+        } else if (event.type === "permission") {
+          if (!(answer._raw || answer.textContent)) answer.remove(); else answer.classList.remove("typing");
+          permissionCard(event);
+          answer = chatBubble("agent typing", ""); // the answer continues after the operator decides
+        } else if (event.type === "error") {
+          throw new Error(event.error);
+        }
+        chatScroll();
+      };
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         buffered += decoder.decode(value, { stream: true });
         const lines = buffered.split("\n");
         buffered = lines.pop();
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const event = JSON.parse(line);
-          if (event.type === "session") {
-            chat.sessionId = event.session_id;
-          } else if (event.type === "message") {
-            answer.classList.remove("typing");
-            answer.textContent += event.text;
-          } else if (event.type === "tool") {
-            let tool = tools.get(event.id);
-            if (!tool) {
-              const name = (event.title || "").split(" ")[0];
-              tool = { name, el: document.createElement("div") };
-              tool.el.className = "tool-line";
-              tool.el.textContent = TOOL_LABELS[name] || name;
-              chatLog.insertBefore(tool.el, answer);
-              tools.set(event.id, tool);
-            }
-            tool.el.classList.toggle("completed", event.status === "completed");
-            tool.el.classList.toggle("failed", event.status === "failed");
-            if (event.status === "completed") showToolResultOnMap(tool.name, event.output);
-          } else if (event.type === "permission") {
-            if (!answer.textContent) answer.remove(); else answer.classList.remove("typing");
-            permissionCard(event);
-            answer = chatBubble("agent typing", ""); // the answer continues after the operator decides
-          } else if (event.type === "error") {
-            throw new Error(event.error);
-          }
-          chatScroll();
-        }
+        for (const line of lines) handleEventLine(line);
       }
+      if (buffered.trim()) handleEventLine(buffered);
     } catch (error) {
       chatBubble("error", error.message || "Asystent nie odpowiada.");
     } finally {
-      if (!answer.textContent) answer.remove();
+      if (!(answer._raw || answer.textContent)) answer.remove();
       answer.classList.remove("typing");
       setChatBusy(false);
     }
@@ -2070,7 +2202,10 @@
   });
 
   // Phone bottom sheet
-  $("sheet-handle").addEventListener("click", () => $("panel").classList.toggle("expanded"));
+  $("sheet-handle").addEventListener("click", () => {
+    const expanded = $("panel").classList.toggle("expanded");
+    $("sheet-handle").setAttribute("aria-expanded", String(expanded));
+  });
 
   window.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {

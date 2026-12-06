@@ -45,7 +45,7 @@
 
   <!-- Main floating panel (bottom sheet on phones) -->
   <aside id="panel" class="panel">
-    <button id="sheet-handle" class="sheet-handle" type="button" aria-label="Rozwiń lub zwiń panel"></button>
+    <button id="sheet-handle" class="sheet-handle" type="button" aria-label="Rozwiń lub zwiń panel" aria-expanded="false"></button>
 
     <header class="panel-head">
       <div class="brand-text">
@@ -70,7 +70,7 @@
           <label class="icon-btn" for="chat-photo" title="Dołącz zdjęcie">
             <span class="sr-only">Dołącz zdjęcie</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4V8Z" /><circle cx="12" cy="13" r="3.5" /></svg>
-            <input id="chat-photo" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" hidden />
+            <input id="chat-photo" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" />
           </label>
           <textarea id="chat-input" rows="1" placeholder="Napisz, co widzisz…" aria-label="Wiadomość do asystenta"></textarea>
           <button id="chat-mic" class="icon-btn" type="button" aria-pressed="false" title="Nagraj wiadomość głosową">
@@ -154,10 +154,10 @@
       <section id="view-report" class="view" aria-label="Zgłoś zagrożenie">
         <h2 class="view-title">Co się dzieje?</h2>
         <div class="hazard-row" id="hazard-chips" role="radiogroup" aria-label="Rodzaj zagrożenia">
-          <button class="hazard active" data-hazard="fire" type="button" style="--c:#E5352B">Pożar</button>
-          <button class="hazard" data-hazard="fallen_tree" type="button" style="--c:#2F9E5B">Drzewo na drodze</button>
-          <button class="hazard" data-hazard="flood" type="button" style="--c:#1F4FD8">Zalanie</button>
-          <button class="hazard" data-hazard="downed_powerline" type="button" style="--c:#C98A00">Zerwana linia</button>
+          <button class="hazard active" data-hazard="fire" type="button" role="radio" aria-checked="true" style="--c:#E5352B">Pożar</button>
+          <button class="hazard" data-hazard="fallen_tree" type="button" role="radio" aria-checked="false" style="--c:#2F9E5B">Drzewo na drodze</button>
+          <button class="hazard" data-hazard="flood" type="button" role="radio" aria-checked="false" style="--c:#1F4FD8">Zalanie</button>
+          <button class="hazard" data-hazard="downed_powerline" type="button" role="radio" aria-checked="false" style="--c:#C98A00">Zerwana linia</button>
         </div>
         <label class="field labeled"><span>Ulica</span><input id="report-street" type="text" placeholder="np. Marszałkowska" data-suggest autocomplete="off" /></label>
         <label class="field labeled"><span>Przy skrzyżowaniu z (opcjonalnie)</span><input id="report-cross" type="text" placeholder="np. Świętokrzyska" data-suggest autocomplete="off" /></label>

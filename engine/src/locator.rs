@@ -88,6 +88,12 @@ fn iconic_landmark_clues(cleaned_clues: &[String], landmark_types: &[String]) ->
     if !has_cue(&["stadion", "stadium"]) {
         return Vec::new();
     }
+    if cleaned_clues
+        .iter()
+        .any(|clue| clue.contains("stadion narodowy") || clue.contains("legia"))
+    {
+        return Vec::new();
+    }
     let by_the_river = has_cue(&[
         "wisl", "rzek", "river", "woda", "wode", "water", "most", "bridge", "plaz", "beach", "piasek",
     ]);
@@ -294,16 +300,25 @@ pub fn locate_by_clues(
     });
 
     let mut top_candidates: Vec<AnchorScore> = Vec::new();
+    let mut seen_intersections: HashSet<String> = HashSet::new();
     for candidate in scored_anchors {
-        let is_duplicate_location = top_candidates.iter().any(|selected| {
-            haversine_m(
-                selected.latitude,
-                selected.longitude,
-                candidate.latitude,
-                candidate.longitude,
-            ) < 160.0
-        });
+        let label = warsaw_graph
+            .nearest_node(candidate.latitude, candidate.longitude)
+            .map(|idx| warsaw_graph.describe_node_location(idx))
+            .unwrap_or_else(|| candidate.matched_street.clone().unwrap_or_default());
+        let is_duplicate_location = (!label.is_empty() && seen_intersections.contains(&label))
+            || top_candidates.iter().any(|selected| {
+                haversine_m(
+                    selected.latitude,
+                    selected.longitude,
+                    candidate.latitude,
+                    candidate.longitude,
+                ) < 160.0
+            });
         if !is_duplicate_location {
+            if !label.is_empty() {
+                seen_intersections.insert(label);
+            }
             top_candidates.push(candidate);
             if top_candidates.len() >= 3 {
                 break;
@@ -357,9 +372,11 @@ pub fn locate_by_clues(
                 .map(|poi| format!("[OSM POI #{}: {} ({})]", poi.id, poi.name, poi.category))
                 .collect();
 
+            let mut seen_landmark_names: HashSet<String> = HashSet::new();
             let distinguishing_landmarks: Vec<String> = candidate
                 .extra_landmarks
                 .iter()
+                .filter(|poi| seen_landmark_names.insert(fold_polish_ascii(&poi.name)))
                 .take(2)
                 .map(|poi| format!("[OSM POI #{}: {} ({})]", poi.id, poi.name, poi.category))
                 .collect();
@@ -487,8 +504,10 @@ fn confident_ocr_text(tsv: &str) -> String {
         .join("\n")
 }
 
-/// A photo guess must rest on a landmark found nearby or a read "ul. ..." sign, not on a street
-/// name fuzzy-matched from stray OCR text.
+/// A photo guess must rest on a read "ul. ..." sign or a confident landmark match,
+/// not on a street name fuzzy-matched from stray OCR text or a single accidental word in prose.
+const MIN_PHOTO_LANDMARK_CONFIDENCE: f64 = 0.45;
+
 fn photo_supported_candidates(candidates: &Value, read_street_sign: bool) -> Vec<Value> {
     candidates
         .as_array()
@@ -496,9 +515,13 @@ fn photo_supported_candidates(candidates: &Value, read_street_sign: bool) -> Vec
         .flatten()
         .filter(|candidate| {
             read_street_sign
-                || candidate["matched_clues"]
+                || (candidate["matched_clues"]
                     .as_array()
                     .is_some_and(|clues| !clues.is_empty())
+                    && candidate["confidence"]
+                        .as_f64()
+                        .unwrap_or(1.0)
+                        >= MIN_PHOTO_LANDMARK_CONFIDENCE)
         })
         .cloned()
         .collect()
@@ -511,6 +534,7 @@ fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<Stri
         .collect();
 
     let mut extracted_text_clues: Vec<String> = Vec::new();
+    let mut short_line_tokens: Vec<String> = Vec::new();
     let mut detected_street_hint: Option<String> = None;
 
     for raw_line in ocr_raw_text.lines() {
@@ -536,15 +560,28 @@ fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<Stri
         if !extracted_text_clues.contains(&trimmed_line.to_string()) {
             extracted_text_clues.push(trimmed_line.to_string());
         }
-        for token in folded_line.split_whitespace() {
-            if token.len() >= 4
-                && !STOPWORDS.contains(&token)
-                && !extracted_text_clues
-                    .iter()
-                    .any(|existing| fold_polish_ascii(existing) == token)
-            {
-                extracted_text_clues.push(token.to_string());
+
+        // Only split short sign-like lines into individual words; shredding long prose/plaque
+        // paragraphs turns common words (e.g. "dzieci", "bohater") into false-positive POI hits.
+        let words: Vec<&str> = folded_line.split_whitespace().collect();
+        if words.len() <= 4 {
+            for token in words {
+                if token.len() >= 4
+                    && !STOPWORDS.contains(&token)
+                    && !short_line_tokens.iter().any(|existing| existing == token)
+                {
+                    short_line_tokens.push(token.to_string());
+                }
             }
+        }
+    }
+
+    for token in short_line_tokens {
+        if !extracted_text_clues
+            .iter()
+            .any(|existing| fold_polish_ascii(existing) == token)
+        {
+            extracted_text_clues.push(token);
         }
     }
 
@@ -838,5 +875,27 @@ mod tests {
         // "ul. Wioślarska 8": a real street with no POIs on it.
         let candidates = json!([{"intersection": "Wioślarska", "matched_clues": []}]);
         assert_eq!(photo_supported_candidates(&candidates, true).len(), 1);
+    }
+
+    #[test]
+    fn prose_plaque_ocr_does_not_shred_biography_words_or_skip_vlm_on_weak_match() {
+        let plaque_ocr = "pluszowy miś - bohater książek dla dzieci\nangielskiego pisarza A. A. Milne'a:\n„Kubuś Puchatek\" „Chatka Puchatka”.";
+        let (clues, categories, street_hint) = parse_ocr_clues(plaque_ocr);
+        assert!(street_hint.is_none());
+        assert!(categories.is_empty());
+        assert!(!clues.iter().any(|c| c == "dzieci" || c == "bohater" || c == "pisarza"));
+        assert!(clues.iter().any(|c| c == "puchatka"));
+
+        let weak = json!([
+            {"intersection": "Tytusa Chałubińskiego", "confidence": 0.32, "matched_clues": ["[OSM POI #38: Szpital]"]}
+        ]);
+        assert!(photo_supported_candidates(&weak, false).is_empty());
+    }
+
+    #[test]
+    fn explicit_stadion_narodowy_clue_does_not_inject_legia() {
+        let clues = ["stadion narodowy".to_string()];
+        let types = ["stadium".to_string()];
+        assert!(iconic_landmark_clues(&clues, &types).is_empty());
     }
 }
