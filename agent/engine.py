@@ -128,7 +128,8 @@ class EngineClient:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
         session = await self._session()
         try:
-            timeout = timedelta(seconds=120) if name == "analyze_photo" else None
+            # OCR plus up to three VLM questions; a CPU-only laptop needs minutes, a GPU seconds.
+            timeout = timedelta(seconds=300) if name == "analyze_photo" else None
             return await session.call_tool(name, arguments, read_timeout_seconds=timeout)
         except Exception as exc:
             self._disconnect(session)

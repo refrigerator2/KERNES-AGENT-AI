@@ -45,12 +45,23 @@ const STOPWORDS: &[&str] = &[
     "widze", "stoje", "jest", "jakis", "jakims", "obok", "znak", "sklep", "przystanek",
 ];
 
+/// Cities and districts printed on road signs as destinations; matching them as places sent a
+/// photo of a "Gdańsk" sign to Gdańska street.
+const DIRECTION_SIGN_PLACES: &[&str] = &[
+    "warszawa", "centrum", "bialystok", "gdansk", "krakow", "katowice", "poznan", "lublin", "lodz",
+    "wroclaw", "terespol", "radom", "torun", "olsztyn", "szczecin", "berlin", "praga",
+    "praga polnoc", "praga poludnie", "zoliborz", "mokotow", "wola", "srodmiescie", "bemowo",
+    "ursynow", "wilanow", "bielany", "targowek", "ochota", "ursus", "wawer", "bialoleka",
+    "rembertow", "wesola", "wlochy",
+];
+
 fn clean_text_clues(raw_clues: &[String], street_hint: Option<&str>) -> Vec<String> {
     let mut cleaned_clues = Vec::new();
     let mut push_clean = |raw_value: String| {
         let folded_value = fold_polish_ascii(&raw_value);
         if folded_value.len() >= 3
             && !STOPWORDS.contains(&folded_value.as_str())
+            && !DIRECTION_SIGN_PLACES.contains(&folded_value.as_str())
             && !cleaned_clues.contains(&folded_value)
         {
             cleaned_clues.push(folded_value);
@@ -476,16 +487,18 @@ fn confident_ocr_text(tsv: &str) -> String {
         .join("\n")
 }
 
-/// A photo guess must rest on a landmark actually found nearby, not only a fuzzy street name.
-fn photo_supported_candidates(candidates: &Value) -> Vec<Value> {
+/// A photo guess must rest on a landmark found nearby or a read "ul. ..." sign, not on a street
+/// name fuzzy-matched from stray OCR text.
+fn photo_supported_candidates(candidates: &Value, read_street_sign: bool) -> Vec<Value> {
     candidates
         .as_array()
         .into_iter()
         .flatten()
         .filter(|candidate| {
-            candidate["matched_clues"]
-                .as_array()
-                .is_some_and(|clues| !clues.is_empty())
+            read_street_sign
+                || candidate["matched_clues"]
+                    .as_array()
+                    .is_some_and(|clues| !clues.is_empty())
         })
         .cloned()
         .collect()
@@ -539,30 +552,41 @@ fn parse_ocr_clues(ocr_raw_text: &str) -> (Vec<String>, Vec<String>, Option<Stri
     (extracted_text_clues, detected_categories, detected_street_hint)
 }
 
-/// (name the VLM chooses from, POI search clue). A small VLM recognises these
-/// reliably when picking from a list, but rarely names them unprompted.
-const ICONIC_LANDMARKS: &[(&str, &str)] = &[
-    ("Stadion Narodowy", "Stadion Narodowy"),
-    ("Pałac Kultury i Nauki", "Pałac Kultury i Nauki"),
-    ("Zamek Królewski", "Zamek Królewski"),
-    ("Centrum Nauki Kopernik", "Centrum Nauki Kopernik"),
-    ("Most Poniatowskiego", "Most Poniatowskiego"),
-    ("Most Świętokrzyski", "Most Świętokrzyski"),
-    ("Most Gdański", "Most Gdański"),
-    ("Most Siekierkowski", "Most Siekierkowski"),
-    ("Stadion Legii", "Legia-Stadion"),
+/// (name the VLM chooses from, POI search clue, object that must be seen in the photo).
+/// A small VLM picks one of these for almost any photo, but answers "is there a stadium?"
+/// reliably, so a pick only counts when its object is seen.
+const ICONIC_LANDMARKS: &[(&str, &str, &str)] = &[
+    ("Stadion Narodowy", "Stadion Narodowy", "stadium"),
+    ("Stadion Legii", "Legia-Stadion", "stadium"),
+    ("Pałac Kultury i Nauki", "Pałac Kultury i Nauki", "tower"),
+    ("Zamek Królewski", "Zamek Królewski", "castle"),
+    // No bridges: the VLM cannot tell them apart, and a wrong bridge is kilometres off.
 ];
 
-#[derive(Debug, Deserialize)]
-struct VlmResponsePayload {
+#[derive(Debug, Default, Deserialize)]
+struct VlmTexts {
+    #[serde(default)]
+    texts: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct VlmSeen {
+    #[serde(default)]
+    stadium: bool,
+    #[serde(default)]
+    bridge: bool,
+    #[serde(default)]
+    river: bool,
+    #[serde(default)]
+    tower_with_spire: bool,
+    #[serde(default)]
+    castle: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct VlmLandmark {
     #[serde(default)]
     landmark: Option<String>,
-    #[serde(default)]
-    text_clues: Vec<String>,
-    #[serde(default)]
-    landmark_types: Vec<String>,
-    #[serde(default)]
-    street_hint: Option<String>,
 }
 
 /// One JSON-mode question about the image to the local VLM.
@@ -602,56 +626,80 @@ fn ask_vlm_json(encoded_image_base64: &str, prompt: &str) -> Result<String> {
         .to_string())
 }
 
-#[derive(Debug, Deserialize)]
-struct VlmVisibleAnswer {
-    #[serde(default)]
-    visible: bool,
-}
-
 fn call_ollama_vlm_fallback(image_path: &Path) -> Result<(Vec<String>, Vec<String>, Option<String>)> {
     let image_bytes =
         fs::read(image_path).with_context(|| format!("read image {:?}", image_path))?;
     let encoded_image_base64 = base64::engine::general_purpose::STANDARD.encode(&image_bytes);
+    let ask = |prompt: &str| ask_vlm_json(&encoded_image_base64, prompt);
 
-    let landmark_names: Vec<String> = ICONIC_LANDMARKS
-        .iter()
-        .map(|(name, _)| format!("\"{name}\""))
-        .collect();
-    let vlm_prompt = format!(
-        "Analyze this photo taken in Warsaw. Return strictly valid JSON with keys: \
-        \"landmark\" (the famous Warsaw landmark clearly visible, one of [{}], or null), \
-        \"text_clues\" (array of readable street signs, shop names, stop names), \
-        \"landmark_types\" (array from: stadium, bridge, river, church, pharmacy, tram_stop, metro_station, bus_stop, hospital, park, convenience, supermarket, school), \
-        \"street_hint\" (string or null).",
-        landmark_names.join(", ")
-    );
-    let parsed_vlm_payload: VlmResponsePayload =
-        serde_json::from_str(&ask_vlm_json(&encoded_image_base64, &vlm_prompt)?)
-            .context("parse VLM inner JSON")?;
+    // Asked for a street name, the VLM invents one; asked to copy signs, it reads them well.
+    let read: VlmTexts = serde_json::from_str(&ask(
+        "Transcribe every readable word on street name signs, address plates, road direction signs \
+        and shop signs in this photo, exactly as written. Do not guess. \
+        Return strictly JSON {\"texts\": [strings]}.",
+    )?)
+    .unwrap_or_default();
+    let seen: VlmSeen = serde_json::from_str(&ask(
+        "Answer about what is visible in this photo. Return strictly JSON {\"stadium\": true/false, \
+        \"bridge\": true/false, \"river\": true/false, \"tower_with_spire\": true/false, \"castle\": true/false}.",
+    )?)
+    .unwrap_or_default();
+    let landmark_types: Vec<String> = [
+        ("stadium", seen.stadium),
+        ("bridge", seen.bridge),
+        ("river", seen.river),
+        ("tower", seen.tower_with_spire),
+        ("castle", seen.castle),
+    ]
+    .into_iter()
+    .filter(|(_, visible)| *visible)
+    .map(|(object, _)| object.to_string())
+    .collect();
 
-    let mut text_clues = parsed_vlm_payload.text_clues;
-    let mut street_hint = parsed_vlm_payload.street_hint;
-    // Only a listed name becomes a clue; anything else the model invents is dropped.
-    let chosen_landmark = parsed_vlm_payload
-        .landmark
-        .and_then(|chosen| ICONIC_LANDMARKS.iter().find(|(name, _)| *name == chosen));
-    if let Some((name, search_clue)) = chosen_landmark {
-        // Offered a list, a small VLM picks one even for unrelated photos; a yes/no re-check filters that.
-        let verify_prompt = format!(
-            "Look carefully. Is the Warsaw landmark \"{name}\" clearly visible in this photo? \
-            If the photo shows something else, answer no. Return strictly JSON {{\"visible\": true or false}}."
-        );
-        let confirmed = ask_vlm_json(&encoded_image_base64, &verify_prompt)
-            .ok()
-            .and_then(|answer| serde_json::from_str::<VlmVisibleAnswer>(&answer).ok())
-            .is_some_and(|answer| answer.visible);
-        if confirmed {
+    let mut text_clues = read.texts;
+    if !landmark_types.is_empty() {
+        let names: Vec<String> = ICONIC_LANDMARKS.iter().map(|(name, _, _)| format!("\"{name}\"")).collect();
+        let pick: VlmLandmark = serde_json::from_str(&ask(&format!(
+            "Which famous Warsaw landmark is clearly visible in this photo? \
+            Answer strictly JSON {{\"landmark\": one of [{}] or null}}.",
+            names.join(", ")
+        ))?)
+        .unwrap_or_default();
+        let confirmed = ICONIC_LANDMARKS.iter().find(|(name, _, object)| {
+            pick.landmark.as_deref() == Some(*name) && landmark_types.iter().any(|seen| seen == object)
+        });
+        if let Some((_, search_clue, _)) = confirmed {
             text_clues.insert(0, search_clue.to_string());
-        } else {
-            street_hint = None; // in practice the same hallucination as the rejected landmark
         }
     }
-    Ok((text_clues, parsed_vlm_payload.landmark_types, street_hint))
+    Ok((text_clues, landmark_types, None))
+}
+
+/// Photo candidates for these clues, or none when nothing trustworthy was found.
+fn locate_photo_clues(
+    database: &CrisisDb,
+    warsaw_graph: &WarsawGraph,
+    text_clues: &[String],
+    landmark_types: &[String],
+    street_hint: &Option<String>,
+) -> Result<Vec<Value>> {
+    if text_clues.is_empty() && landmark_types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let location_result = locate_by_clues(
+        database,
+        warsaw_graph,
+        &LocateRequest {
+            text_clues: text_clues.to_vec(),
+            landmark_types: landmark_types.to_vec(),
+            street_hint: street_hint.clone(),
+            radius_m: 150.0,
+        },
+    )?;
+    Ok(photo_supported_candidates(
+        location_result.get("candidates").unwrap_or(&Value::Null),
+        street_hint.is_some(),
+    ))
 }
 
 pub fn analyze_photo(
@@ -666,55 +714,45 @@ pub fn analyze_photo(
 
     let ocr_raw_text = run_fast_ocr(data_directory, image_path).unwrap_or_default();
     let (mut text_clues, mut landmark_types, mut street_hint) = parse_ocr_clues(&ocr_raw_text);
+    let mut location_candidates =
+        locate_photo_clues(database, warsaw_graph, &text_clues, &landmark_types, &street_hint)?;
 
     let mut used_vlm_fallback = false;
     let mut vlm_diagnostic_note: Option<String> = None;
-
-    if text_clues.is_empty() && landmark_types.is_empty() {
+    // OCR first; the VLM also runs when OCR text (often noise from adverts) located nothing.
+    if location_candidates.is_empty() {
         match call_ollama_vlm_fallback(image_path) {
             Ok((vlm_text_clues, vlm_landmark_types, vlm_street_hint)) => {
                 used_vlm_fallback = true;
                 text_clues = vlm_text_clues;
                 landmark_types = vlm_landmark_types;
-                street_hint = vlm_street_hint;
+                // A sign the VLM copied that is clearly a street name counts as a read street sign.
+                street_hint = vlm_street_hint.or_else(|| {
+                    text_clues
+                        .iter()
+                        .find(|text| {
+                            text.chars().count() >= 6
+                                && !DIRECTION_SIGN_PLACES.contains(&fold_polish_ascii(text).as_str())
+                                && !ICONIC_LANDMARKS.iter().any(|(_, clue, _)| clue == text)
+                                && warsaw_graph
+                                    .match_street_candidates(text, 1)
+                                    .first()
+                                    .is_some_and(|(_, similarity)| *similarity >= 0.85)
+                        })
+                        .cloned()
+                });
+                location_candidates = locate_photo_clues(
+                    database, warsaw_graph, &text_clues, &landmark_types, &street_hint,
+                )?;
             }
             Err(vlm_error) => {
                 vlm_diagnostic_note = Some(format!(
-                    "OCR nie odczytał tekstu, a lokalny model VLM jest niedostępny: {vlm_error}"
+                    "OCR nie wskazał miejsca, a lokalny model VLM jest niedostępny: {vlm_error}"
                 ));
             }
         }
     }
 
-    if text_clues.is_empty() && landmark_types.is_empty() {
-        return Ok(json!({
-            "found": false,
-            "ocr_raw": ocr_raw_text,
-            "used_vlm": used_vlm_fallback,
-            "vlm_note": vlm_diagnostic_note,
-            "extracted_clues": {
-                "text_clues": text_clues,
-                "landmark_types": landmark_types,
-                "street_hint": street_hint
-            },
-            "location_candidates": [],
-            "message": "Nie udało się automatycznie rozpoznać znaków na zdjęciu. Poproś użytkownika o opis 2 widocznych obiektów (np. przystanek, sklep, nazwa ulicy)."
-        }));
-    }
-
-    let location_result = locate_by_clues(
-        database,
-        warsaw_graph,
-        &LocateRequest {
-            text_clues: text_clues.clone(),
-            landmark_types: landmark_types.clone(),
-            street_hint: street_hint.clone(),
-            radius_m: 150.0,
-        },
-    )?;
-
-    let location_candidates =
-        photo_supported_candidates(location_result.get("candidates").unwrap_or(&Value::Null));
     let mut photo_result = json!({
         "found": !location_candidates.is_empty(),
         "ocr_raw": ocr_raw_text,
@@ -776,13 +814,27 @@ mod tests {
     }
 
     #[test]
+    fn direction_sign_destinations_are_not_locations() {
+        // A road sign "Białystok / Gdańsk / Żoliborz" says where the road goes, not where you are.
+        let clues = ["Białystok", "Gdańsk", "Żoliborz", "Praga Południe", "Wioślarska"].map(String::from);
+        assert_eq!(clean_text_clues(&clues, None), ["wioslarska"]);
+    }
+
+    #[test]
     fn photo_candidates_need_a_matched_landmark() {
         let candidates = json!([
             {"intersection": "Batumi", "matched_clues": []},
             {"intersection": "Stadion", "matched_clues": ["[OSM POI #2372: Stadion Narodowy (metro_station)]"]},
         ]);
-        let kept = photo_supported_candidates(&candidates);
+        let kept = photo_supported_candidates(&candidates, false);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0]["intersection"], "Stadion");
+    }
+
+    #[test]
+    fn a_read_street_sign_is_enough_even_without_shops_nearby() {
+        // "ul. Wioślarska 8": a real street with no POIs on it.
+        let candidates = json!([{"intersection": "Wioślarska", "matched_clues": []}]);
+        assert_eq!(photo_supported_candidates(&candidates, true).len(), 1);
     }
 }

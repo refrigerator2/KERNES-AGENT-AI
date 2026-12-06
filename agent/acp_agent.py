@@ -71,6 +71,10 @@ def looks_like_directions(answer: str) -> bool:
     return bool(DIRECTIONS_PATTERN.search(answer))
 
 
+NOT_THERE = re.compile(
+    r"nie\s+(jestem\s+)?(tam|tu|tutaj)\b|to\s+nie\s+(tu|tam)\b|jestem\s+gdzie\s+indziej|not there|wrong place",
+    re.IGNORECASE,
+)
 DESCRIBES_SURROUNDINGS = re.compile(r"widz|obok|naprzeciw|i see|i can see", re.IGNORECASE)
 LOCATION_QUESTION = re.compile(r"gdzie\s+(teraz\s+|dokładnie\s+|dokladnie\s+)?jeste[śs]|where are you", re.IGNORECASE)
 NEAREST_CATEGORY_KEYWORDS = {
@@ -202,6 +206,7 @@ class Ollama:
 class Session:
     messages: list[dict] = field(default_factory=list)
     active: asyncio.Task | None = None
+    start: tuple | None = None  # (place, node_id) last located from a photo or description
 
 
 def _decode_attachment(block, max_bytes, allowed_extensions, label, stem, directory):
@@ -356,6 +361,8 @@ class CrisisAgent:
         routing_guard_retried = False
         photo_messages = []
         user_texts = [item["content"] for item in [*session.messages, user_message] if item["role"] == "user"]
+        if photo is not None or NOT_THERE.search(text):
+            session.start = None  # a new photo or "I'm not there" means the old place no longer holds
         if photo is not None:
             # Small local models often describe the call in text instead of making it, so it always runs here.
             photo_result = await self.execute(session_id, "analyze_photo", {}, tools, photo, attempted_writes)
@@ -366,10 +373,16 @@ class CrisisAgent:
                 ]},
                 {"role": "tool", "tool_name": "analyze_photo", "content": photo_result},
             ]
-            photo_messages += await self.start_from(
-                session_id, photo_result, user_texts, tools, photo, attempted_writes, called_tools,
+            located = await self.start_from(
+                session_id, session, photo_result, user_texts, tools, photo, attempted_writes, called_tools,
             )
+            photo_messages += located
             messages.extend(photo_messages)
+        if session.start and not (photo is not None and located):
+            # A place found in an earlier message is still where they are; only this message names a target.
+            messages += await self.pin_start(
+                session_id, session.start, [text], tools, photo, attempted_writes, called_tools,
+            )
         # The destination is often asked for turns before the user says where they are.
         asked_for_route = any(
             requires_routing_tool(message["content"])
@@ -383,6 +396,16 @@ class CrisisAgent:
             round_definitions = None
             calls = message.get("tool_calls", [])
             if not calls:
+                if (
+                    not location_retried and round_number < MAX_TOOL_ROUNDS and session.start
+                    and LOCATION_QUESTION.search(message.get("content", ""))
+                ):
+                    location_retried = True
+                    messages = [*messages, message, {"role": "user", "content": (
+                        f"Moje położenie jest już ustalone: {session.start[0]}. Nie pytaj o nie, "
+                        "odpowiedz na moją wiadomość."
+                    )}]
+                    continue
                 if (
                     not location_retried and round_number < MAX_TOOL_ROUNDS and "locate_by_clues" in tools
                     and not (called_tools & {"analyze_photo", "locate_by_clues"})
@@ -451,22 +474,27 @@ class CrisisAgent:
                 messages.append({"role": "tool", "tool_name": name, "content": content})
                 if name == "locate_by_clues":
                     messages += await self.start_from(
-                        session_id, content, user_texts, tools, photo, attempted_writes, called_tools,
+                        session_id, session, content, user_texts, tools, photo, attempted_writes, called_tools,
                     )
         await self.say(session_id, "Osiągnięto limit wywołań narzędzi. / The tool-call limit was reached.")
         return PromptResponse(stop_reason="end_turn")
 
-    async def start_from(self, session_id, tool_result, user_texts, tools, photo, attempted_writes, called_tools):
-        """Messages that pin a located place as the user's start, routing on if they asked for a nearest place."""
+    async def start_from(self, session_id, session, tool_result, user_texts, tools, photo, attempted_writes, called_tools):
+        """Messages for a place a tool just located, or [] when it found none."""
         start = located_start(tool_result)
         if not start:
             return []
+        session.start = start
+        return await self.pin_start(session_id, start, user_texts, tools, photo, attempted_writes, called_tools)
+
+    async def pin_start(self, session_id, start, user_texts, tools, photo, attempted_writes, called_tools):
+        """Messages that pin a known place as the user's start, routing on if they asked for a nearest place."""
         place, node_id = start
         # Small models keep asking "where are you?" after a tool answered it.
         messages = [{"role": "system", "content": (
-            f"Ustalono położenie użytkownika: {place} (node_id {node_id}). To jest jego punkt "
-            "startowy: nie pytaj, gdzie jest, ani o nazwę ulicy. Jeśli prosił o trasę, "
-            f'wywołaj route z from="{node_id}".'
+            f"Ustalono położenie użytkownika: {place}. To jest jego punkt startowy: nie pytaj, "
+            "gdzie jest, ani o nazwę ulicy. Jeśli prosił o trasę, wywołaj route z "
+            f'from="{node_id}". To numer węzła mapy, nie POI: nie pokazuj go użytkownikowi.'
         )}]
         category = requested_nearest_category(user_texts)
         if category and "find_nearest" in tools and "find_nearest" not in called_tools:
@@ -589,7 +617,8 @@ async def main():
         EngineClient() as engine,
         httpx.AsyncClient(
             base_url=host.rstrip("/") + "/", trust_env=False,
-            timeout=httpx.Timeout(120, connect=5),
+            # CPU-only Ollama needs over 2 min for one answer on a laptop; a GPU needs seconds.
+            timeout=httpx.Timeout(300, connect=5),
         ) as http,
     ):
         await run_agent(CrisisAgent(Ollama(http), engine))

@@ -88,7 +88,7 @@ class FakeOllama(BaseHTTPRequestHandler):
             elif previous_call == "analyze_photo":
                 result = next(item for item in reversed(messages) if item["role"] == "tool")
                 clue = json.loads(result["content"])["text_clues"][0]
-                start = "start 77" if any("node_id 77" in item["content"] for item in messages
+                start = "start 77" if any('from="77"' in item["content"] for item in messages
                                           if item["role"] == "system") else ""
                 message = {"role": "assistant", "content": f"Odczytano znak: {clue}. {start}"}
             else:
@@ -280,6 +280,16 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         answer = await self.prompt("Gdzie najbliższa apteka? Widzę stadion i wodę.")
         self.assertNotIn("Gdzie teraz jesteś", answer)
         self.assertIn("[OSM POI #965: Apteka]", answer)
+
+    async def test_located_start_is_remembered_for_the_next_message(self):
+        await self.prompt(image=ONE_PIXEL_PNG)
+        answer = await self.prompt("Jak dojść do najbliższej apteki?")
+        self.assertIn("[OSM POI #965: Apteka]", answer)
+
+    async def test_saying_i_am_not_there_forgets_the_located_start(self):
+        await self.prompt(image=ONE_PIXEL_PNG)
+        answer = await self.prompt("Nie, ja nie tam. Gdzie najbliższa apteka? Nie wiem gdzie jestem.")
+        self.assertNotIn("[OSM POI #965: Apteka]", answer)
 
     async def test_transcribes_acp_audio_offline_and_rejects_bad_mime(self):
         rejected = await self.prompt(audio=ONE_PIXEL_PNG, audio_mime="audio/x-invalid")
