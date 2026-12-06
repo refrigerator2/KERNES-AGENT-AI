@@ -983,6 +983,7 @@ impl WarsawGraph {
         traversed_segments
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compute_disjoint_backup_route(
         &self,
         start_node_index: NodeIndex,

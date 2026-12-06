@@ -161,6 +161,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.nk-card-title > .nk-mono,
+.nk-card-title > .nk-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .nk-input,
@@ -279,6 +286,62 @@ body {
 .nk-badge-warning {
   background: var(--nk-warning-tint);
   color: var(--nk-warning);
+}
+
+/* Crisp light-mode contrast for active tabs, pills, and badges (V3 PyCharm Light) */
+:root[data-theme="light"] .nk-tab.active {
+  background: #D6F5E7;
+  color: #046C43;
+  box-shadow: inset 0 0 0 1px #8ADBB8;
+}
+
+:root[data-theme="light"] .nk-badge-route {
+  background: #D6F5E7;
+  color: #046C43;
+  box-shadow: inset 0 0 0 1px #8ADBB8;
+}
+
+:root[data-theme="light"] .nk-mode-btn.active {
+  background: #D6F5E7;
+  border-color: #059669;
+  color: #046C43;
+}
+
+:root[data-theme="light"] .nk-badge-planb {
+  background: #DCE8FD;
+  color: #1D4ED8;
+  box-shadow: inset 0 0 0 1px #93B8FA;
+}
+
+:root[data-theme="light"] .nk-mode-btn[data-mode="ambulance"].active,
+:root[data-theme="light"] .nk-mode-btn[data-mode="vehicle"].active,
+:root[data-theme="light"] .nk-quick-btn:hover {
+  background: #DCE8FD;
+  border-color: #2563EB;
+  color: #1D4ED8;
+}
+
+:root[data-theme="light"] .nk-badge-danger {
+  background: #FDE2E6;
+  color: #B42336;
+  box-shadow: inset 0 0 0 1px #F5A3AE;
+}
+
+:root[data-theme="light"] .nk-chip.active {
+  background: #FDE2E6;
+  border-color: #E11D48;
+  color: #B42336;
+}
+
+:root[data-theme="light"] .nk-badge-warning {
+  background: #FCEFC7;
+  color: #8A5A00;
+  box-shadow: inset 0 0 0 1px #EBC45B;
+}
+
+:root[data-theme="light"] .nk-route-metrics,
+:root[data-theme="light"] .nk-step-num {
+  color: #057A4B;
 }
 
 .nk-alert-box {

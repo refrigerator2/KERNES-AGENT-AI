@@ -561,6 +561,7 @@ func (server *DashboardServer) handleRoute(writer http.ResponseWriter, request *
 	}
 	payload.From = strings.TrimSpace(payload.From)
 	payload.To = strings.TrimSpace(payload.To)
+	payload.Mode = strings.TrimSpace(payload.Mode)
 	if payload.From == "" || payload.To == "" {
 		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "from and to are required"})
 		return
@@ -595,6 +596,7 @@ func (server *DashboardServer) handleFindNearest(writer http.ResponseWriter, req
 	}
 	payload.From = strings.TrimSpace(payload.From)
 	payload.Category = strings.TrimSpace(payload.Category)
+	payload.Mode = strings.TrimSpace(payload.Mode)
 	if payload.From == "" || payload.Category == "" {
 		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "from and category are required"})
 		return
@@ -648,6 +650,8 @@ func (server *DashboardServer) handleRootOrStatic(writer http.ResponseWriter, re
 			"GET /api/events",
 			"POST /api/report",
 			"POST /api/photo",
+			"POST /api/route",
+			"POST /api/find-nearest",
 		},
 	})
 }

@@ -867,8 +867,7 @@ fn write_mcp_message<W: Write>(
     payload: &Value,
     framing: MessageFraming,
 ) -> io::Result<()> {
-    let serialized_payload = serde_json::to_string(payload)
-        .map_err(|json_error| io::Error::new(io::ErrorKind::Other, json_error))?;
+    let serialized_payload = serde_json::to_string(payload).map_err(io::Error::other)?;
     match framing {
         MessageFraming::NewlineJson => {
             writer.write_all(serialized_payload.as_bytes())?;

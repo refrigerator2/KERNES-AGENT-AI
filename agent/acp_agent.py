@@ -6,6 +6,7 @@ import binascii
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,7 +43,7 @@ ALLOWED_TOOLS = WRITE_TOOLS | {
 }
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 4
-MAX_RESULT_BYTES = 1500
+MAX_RESULT_BYTES = 3000
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
@@ -402,5 +403,5 @@ async def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.WARNING)
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     asyncio.run(main())

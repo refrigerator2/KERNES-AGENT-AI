@@ -261,16 +261,18 @@
           ctx.stroke();
           ctx.restore();
         }
+        const isLight = document.documentElement.getAttribute("data-theme") === "light";
         const label = isConfirmed
           ? `${(blk.hazard_type || "BLOKADA").toUpperCase()} · ${Math.round(blk.radius_m || 50)}m`
           : `▲ UNVERIFIED #${blk.id}`;
+        const pillFg = isLight ? (isConfirmed ? "#B42336" : "#8A5A00") : color;
         drawPill(
           center.x,
           center.y,
           label,
           isConfirmed ? cssVar("--nk-danger-tint") : cssVar("--nk-warning-tint"),
           color,
-          color
+          pillFg
         );
       }
     }
@@ -314,7 +316,8 @@
       ctx.setLineDash([6, 4]);
       ctx.stroke();
       ctx.restore();
-      drawPill(p.x, p.y - rPx - 14, `OCR R-TREE · 120m`, cssVar("--nk-plan-b-tint"), planBColor, planBColor);
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      drawPill(p.x, p.y - rPx - 14, `OCR R-TREE · 120m`, cssVar("--nk-plan-b-tint"), planBColor, isLight ? "#1D4ED8" : planBColor);
     }
   }
 
@@ -417,7 +420,7 @@
     const toLabel =
       typeof routeData.to === "object" && routeData.to
         ? routeData.to.label || routeData.to.name || ""
-        : routeData.nearest_poi?.name || routeData.to || "";
+        : routeData.target_poi?.name || routeData.nearest_poi?.name || routeData.to || "";
     document.getElementById("route-endpoints").textContent = `${fromLabel} → ${toLabel}`;
 
     const alertEl = document.getElementById("route-alert");
@@ -728,12 +731,22 @@
         body: JSON.stringify({ from, category: btn.dataset.nearest, mode: state.activeMode }),
       });
       const result = await resp.json();
-      if (resp.ok && result.found !== false) {
-        state.activeRoutePayload = result;
-        renderRouteCard(result);
-        await refreshState();
-        if (state.dashboard?.latest_route?.coords) fitCoords(state.dashboard.latest_route.coords);
+      if (!resp.ok || result.error || result.found === false) {
+        alert(result.error || result.message || "Nie znaleziono osiągalnego obiektu.");
+        return;
       }
+      const destName =
+        result.target_poi?.name ||
+        result.nearest_poi?.name ||
+        (typeof result.to === "object" && result.to ? result.to.label || result.to.name : result.to) ||
+        "";
+      if (destName) {
+        document.getElementById("route-to").value = destName;
+      }
+      state.activeRoutePayload = result;
+      renderRouteCard(result);
+      await refreshState();
+      if (state.dashboard?.latest_route?.coords) fitCoords(state.dashboard.latest_route.coords);
     });
   });
 
