@@ -365,12 +365,15 @@ func (server *DashboardServer) queryReports(ctx context.Context) ([]ReportRecord
 	return reports, rows.Err()
 }
 
+const routeColumns = `SELECT id, from_label, to_label, mode, coords_json, instructions_md, avoided_blockade_ids_json, created_at
+		 FROM routes_history`
+
 func (server *DashboardServer) queryRoutesHistory(ctx context.Context) ([]RouteRecord, error) {
-	rows, err := server.database.QueryContext(
-		ctx,
-		`SELECT id, from_label, to_label, mode, coords_json, instructions_md, avoided_blockade_ids_json, created_at
-		 FROM routes_history ORDER BY id DESC LIMIT 10`,
-	)
+	return server.queryRoutes(ctx, routeColumns+` ORDER BY id DESC LIMIT 10`)
+}
+
+func (server *DashboardServer) queryRoutes(ctx context.Context, query string, args ...any) ([]RouteRecord, error) {
+	rows, err := server.database.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query routes_history: %w", err)
 	}

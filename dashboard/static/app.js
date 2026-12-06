@@ -399,6 +399,7 @@
         to: data.latest_route.to_label,
         mode: data.latest_route.mode,
         instructions_md: data.latest_route.instructions_md,
+        route_id: data.latest_route.id,
         avoided_blockades: (data.latest_route.avoided_blockade_ids || []).map((id) => ({ id })),
       });
     }
@@ -407,6 +408,7 @@
   function renderRouteCard(routeData) {
     const card = document.getElementById("route-result-card");
     card.style.display = "flex";
+    document.getElementById("route-print").href = routeData.route_id ? `/route/${routeData.route_id}/print` : "/route/latest/print";
     const mins = routeData.estimated_minutes != null ? `${routeData.estimated_minutes} min` : "Trasa aktywna";
     const dist = routeData.total_distance_m != null ? `${Math.round(routeData.total_distance_m)} m` : "";
     document.getElementById("route-metrics").textContent = dist ? `${mins} · ${dist}` : mins;

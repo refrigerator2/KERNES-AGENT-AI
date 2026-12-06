@@ -35,6 +35,8 @@ func (server *DashboardServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/route", server.handleRoute)
 	mux.HandleFunc("POST /api/find-nearest", server.handleFindNearest)
 	mux.HandleFunc("GET /api/blackbox/export", server.handleBlackBoxExport)
+	mux.HandleFunc("GET /api/backup/db", server.handleDatabaseBackup)
+	mux.HandleFunc("GET /route/{id}/print", server.handleRouteCard)
 	mux.HandleFunc("GET /api/demo/reports", server.handleDemoReports)
 	mux.HandleFunc("POST /api/demo/replay", server.handleDemoReplay)
 	mux.HandleFunc("/", server.handleRootOrStatic)
