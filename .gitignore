@@ -9,6 +9,7 @@ data/*.db-shm
 data/warsaw_graph.json
 data/warsaw_roads.geojson
 data/tessdata/
+data/whisper/
 data/backups/*
 !data/backups/.gitkeep
 data/agent.log

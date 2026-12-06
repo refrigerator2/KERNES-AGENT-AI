@@ -1,3 +1,5 @@
 agent-client-protocol==0.12.1
+av==16.1.0
+faster-whisper==1.2.1
 httpx==0.29.0
 mcp==1.30.0

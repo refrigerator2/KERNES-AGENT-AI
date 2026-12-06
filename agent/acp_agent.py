@@ -17,6 +17,7 @@ from acp import start_tool_call, update_agent_message, update_tool_call
 from acp.schema import (
     AgentCapabilities,
     AllowedOutcome,
+    AudioContentBlock,
     ImageContentBlock,
     Implementation,
     InitializeResponse,
@@ -30,6 +31,7 @@ from acp.schema import (
 
 from engine import EngineClient, EngineUnavailable
 from prompts import SYSTEM_PROMPT
+from voice import VoiceUnavailable, transcribe_audio_file
 
 LOG = logging.getLogger(__name__)
 WRITE_TOOLS = {"add_blockade", "clear_blockade", "resolve_conflict"}
@@ -43,6 +45,18 @@ MAX_CALLS_PER_ROUND = 4
 MAX_RESULT_BYTES = 1500
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
+AUDIO_EXTENSIONS = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/webm": ".webm",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/flac": ".flac",
+}
 
 
 def compact_json(value, *, sort_keys=False):
@@ -127,25 +141,41 @@ class Session:
     active: asyncio.Task | None = None
 
 
+def _decode_attachment(block, max_bytes, allowed_extensions, label, stem, directory):
+    if block.mime_type not in allowed_extensions:
+        raise ValueError(f"Unsupported {label} format: {block.mime_type}.")
+    if len(block.data) > 4 * ((max_bytes + 2) // 3):
+        raise ValueError(f"The {label} must be {max_bytes // (1024 * 1024)} MiB or smaller.")
+    try:
+        raw_bytes = base64.b64decode(block.data, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise ValueError(f"Invalid {label} data.") from error
+    if not raw_bytes or len(raw_bytes) > max_bytes:
+        raise ValueError(f"The {label} must be nonempty and {max_bytes // (1024 * 1024)} MiB or smaller.")
+    attachment_path = Path(directory) / (stem + allowed_extensions[block.mime_type])
+    attachment_path.write_bytes(raw_bytes)
+    return attachment_path
+
+
 def prompt_content(blocks, directory):
     text = "\n".join(block.text for block in blocks if isinstance(block, TextContentBlock))
     images = [block for block in blocks if isinstance(block, ImageContentBlock)]
-    if not images:
-        return text.strip(), None
-    if len(images) != 1 or images[0].mime_type not in IMAGE_EXTENSIONS:
-        raise ValueError("Attach one PNG, JPEG, or WebP image.")
-    block = images[0]
-    if len(block.data) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
-        raise ValueError("The image must be 10 MiB or smaller.")
-    try:
-        data = base64.b64decode(block.data, validate=True)
-    except (ValueError, binascii.Error) as error:
-        raise ValueError("Invalid image data.") from error
-    if not data or len(data) > MAX_IMAGE_BYTES:
-        raise ValueError("The image must be nonempty and 10 MiB or smaller.")
-    path = Path(directory) / ("photo" + IMAGE_EXTENSIONS[block.mime_type])
-    path.write_bytes(data)
-    return (text + "\n[One photo is attached. For photo localization, call analyze_photo.]").strip(), path
+    audios = [block for block in blocks if isinstance(block, AudioContentBlock)]
+
+    photo_path = None
+    if images:
+        if len(images) != 1 or images[0].mime_type not in IMAGE_EXTENSIONS:
+            raise ValueError("Attach one PNG, JPEG, or WebP image.")
+        photo_path = _decode_attachment(images[0], MAX_IMAGE_BYTES, IMAGE_EXTENSIONS, "image", "photo", directory)
+        text = (text + "\n[One photo is attached. For photo localization, call analyze_photo.]").strip()
+
+    audio_path = None
+    if audios:
+        if len(audios) != 1 or audios[0].mime_type not in AUDIO_EXTENSIONS:
+            raise ValueError("Attach one WAV, MP3, OGG, WebM, M4A, or FLAC audio clip.")
+        audio_path = _decode_attachment(audios[0], MAX_AUDIO_BYTES, AUDIO_EXTENSIONS, "audio", "voice", directory)
+
+    return text.strip(), photo_path, audio_path
 
 
 class CrisisAgent:
@@ -162,7 +192,7 @@ class CrisisAgent:
         return InitializeResponse(
             protocol_version=PROTOCOL_VERSION,
             agent_capabilities=AgentCapabilities(
-                prompt_capabilities=PromptCapabilities(image=True),
+                prompt_capabilities=PromptCapabilities(image=True, audio=True),
             ),
             agent_info=Implementation(
                 name="nawigator-kryzysowy", title="Nawigator Kryzysowy", version="0.1.0",
@@ -199,11 +229,24 @@ class CrisisAgent:
     async def run_turn(self, session_id, session, prompt):
         with TemporaryDirectory(prefix="crisis-agent-") as directory:
             try:
-                text, photo = prompt_content(prompt, directory)
+                text, photo, audio = prompt_content(prompt, directory)
+                if audio is not None:
+                    transcript = await asyncio.to_thread(transcribe_audio_file, audio)
+                    if not transcript:
+                        raise ValueError("Nie rozpoznano mowy w nagraniu. / No speech detected in the audio.")
+                    voice_prefix = f"[Meldunek głosowy / Voice transcript]: {transcript}"
+                    text = f"{voice_prefix}\n{text}".strip() if text else voice_prefix
                 if not text:
-                    raise ValueError("Enter a text prompt or attach one photo.")
+                    raise ValueError("Enter a text prompt, attach a photo, or send a voice clip.")
             except ValueError as error:
                 await self.say(session_id, str(error))
+                return PromptResponse(stop_reason="end_turn")
+            except VoiceUnavailable:
+                LOG.exception("Offline Whisper transcription unavailable")
+                await self.say(
+                    session_id,
+                    "Transkrypcja głosowa offline jest niedostępna. / Offline voice transcription is unavailable.",
+                )
                 return PromptResponse(stop_reason="end_turn")
 
             try:
