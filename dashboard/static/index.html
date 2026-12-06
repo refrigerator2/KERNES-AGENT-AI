@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nawigator Kryzysowy — Offline Warsaw Command</title>
+  <link rel="stylesheet" href="/tokens.css" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <canvas id="map-canvas" aria-label="Offline mapa Warszawy"></canvas>
+
+  <!-- Floating Top-Center Command Bar (Cmd/Ctrl+K) -->
+  <button id="command-trigger" class="nk-command-trigger nk-ai-glow-border" type="button" title="Szukaj szpitala, schronu, apteki (Cmd/Ctrl+K)">
+    <span>Szukaj obiektu lub celu w Warszawie…</span>
+    <span class="nk-kbd nk-mono">⌘K</span>
+  </button>
+
+  <!-- Floating Top-Right Status Pill + Dark/Light Theme Toggle -->
+  <div class="nk-top-right">
+    <div id="status-pill" class="nk-status-pill nk-glass-panel nk-mono">
+      <span id="status-dot" class="nk-dot-ok"></span>
+      <span id="status-text">OFFLINE · OSM · SHA-256 ✓</span>
+    </div>
+    <button id="theme-toggle" class="nk-icon-btn" type="button" title="Przełącz motyw: V4 Islands Dark / V3 PyCharm Light">☀</button>
+  </div>
+
+  <!-- Stacked Right Map Controls -->
+  <div class="nk-map-controls">
+    <button id="layers-btn" class="nk-icon-btn" type="button" title="Warstwy mapy">☰</button>
+    <button id="locate-btn" class="nk-icon-btn" type="button" title="Wycentruj Warszawę">◎</button>
+    <button id="zoom-in-btn" class="nk-icon-btn nk-mono" type="button" title="Powiększ">+</button>
+    <button id="zoom-out-btn" class="nk-icon-btn nk-mono" type="button" title="Pomniejsz">−</button>
+  </div>
+
+  <!-- Map Layers Popover -->
+  <div id="layers-popover" class="nk-layers-popover nk-glass-panel">
+    <div class="nk-card-title">Warstwy mapy</div>
+    <label class="nk-toggle-row">
+      <span>Potwierdzone blokady</span>
+      <input type="checkbox" id="layer-blockades" checked />
+    </label>
+    <label class="nk-toggle-row">
+      <span>Soft Danger Buffer (1×..2×)</span>
+      <input type="checkbox" id="layer-buffer" checked />
+    </label>
+    <label class="nk-toggle-row">
+      <span>Korytarz zapasowy (Plan B)</span>
+      <input type="checkbox" id="layer-planb" checked />
+    </label>
+    <label class="nk-toggle-row">
+      <span>Niepotwierdzone / konflikty</span>
+      <input type="checkbox" id="layer-unverified" checked />
+    </label>
+    <label class="nk-toggle-row">
+      <span>Schrony, szpitale, apteki</span>
+      <input type="checkbox" id="layer-pois" checked />
+    </label>
+  </div>
+
+  <!-- Floating Left Glass Sidebar (400px Desktop / Bottom Sheet Mobile) -->
+  <aside id="sidebar" class="nk-sidebar nk-glass-panel">
+    <div id="sheet-handle" class="nk-sheet-handle" title="Rozwiń / zwiń panel"></div>
+    <header class="nk-brand-header">
+      <div class="nk-brand-left">
+        <div class="nk-brand-icon nk-mono">NK</div>
+        <div>
+          <h1 class="nk-brand-title">Nawigator Kryzysowy</h1>
+          <div class="nk-brand-sub nk-mono">Warszawa · Offline · Zero CDN</div>
+        </div>
+      </div>
+      <span id="sse-badge" class="nk-badge nk-badge-route nk-mono">LIVE</span>
+    </header>
+
+    <nav class="nk-tabs" role="tablist">
+      <button class="nk-tab active" data-tab="route" type="button">Trasa</button>
+      <button class="nk-tab" data-tab="reports" type="button">Zgłoszenia</button>
+      <button class="nk-tab" data-tab="ocr" type="button">Foto OCR</button>
+      <button class="nk-tab" data-tab="blackbox" type="button">Black Box</button>
+    </nav>
+
+    <div class="nk-sidebar-body">
+      <!-- TAB 01: TRASA + PLAN B -->
+      <section id="view-route" class="nk-panel-view active">
+        <div class="nk-card nk-gutter-route">
+          <div class="nk-card-title">
+            <span>Wyznacz bezpieczną trasę</span>
+            <span class="nk-mono">petgraph</span>
+          </div>
+          <div class="nk-mode-row">
+            <button class="nk-mode-btn active" data-mode="foot" type="button">Pieszo •••</button>
+            <button class="nk-mode-btn" data-mode="vehicle" type="button">Samochód ━━</button>
+            <button class="nk-mode-btn" data-mode="ambulance" type="button">Karetka ━━</button>
+          </div>
+          <input id="route-from" class="nk-input" type="text" value="Rondo ONZ" placeholder="Skąd (np. Rondo ONZ)" />
+          <input id="route-to" class="nk-input" type="text" value="Nowy Świat / Aleje Jerozolimskie" placeholder="Dokąd (np. Nowy Świat / Aleje Jerozolimskie)" />
+          <button id="route-submit" class="nk-cta-btn" type="button">Idź → Wyznacz trasę</button>
+        </div>
+
+        <div id="route-result-card" class="nk-card nk-gutter-route" style="display:none;">
+          <div class="nk-route-hero">
+            <div id="route-metrics" class="nk-route-metrics nk-mono">—</div>
+            <span id="route-mode-badge" class="nk-badge nk-badge-route nk-mono">PIESZO</span>
+          </div>
+          <div id="route-endpoints" class="nk-muted"></div>
+          <div id="route-alert" class="nk-alert-box" style="display:none;"></div>
+          <div id="route-planb" class="nk-planb-row" style="display:none;"></div>
+          <ol id="route-steps" class="nk-step-list"></ol>
+        </div>
+      </section>
+
+      <!-- TAB 02: ZGŁOSZENIA + BLOKADY -->
+      <section id="view-reports" class="nk-panel-view">
+        <div class="nk-card nk-gutter-danger">
+          <div class="nk-card-title">
+            <span>Zgłoś zagrożenie (Wi-Fi / Offline)</span>
+            <span class="nk-mono">POST /api/report</span>
+          </div>
+          <div class="nk-chip-row" id="hazard-chips">
+            <button class="nk-chip active" data-hazard="fire" type="button">🔥 Pożar</button>
+            <button class="nk-chip" data-hazard="fallen_tree" type="button">🌳 Drzewo</button>
+            <button class="nk-chip" data-hazard="flood" type="button">🌊 Powódź</button>
+            <button class="nk-chip" data-hazard="downed_powerline" type="button">⚡ Prąd</button>
+          </div>
+          <input id="report-street" class="nk-input" type="text" placeholder="Ulica (np. Marszałkowska)" />
+          <input id="report-cross" class="nk-input" type="text" placeholder="Skrzyżowanie (opcjonalnie, np. Świętokrzyska)" />
+          <textarea id="report-text" class="nk-textarea" rows="2" placeholder="Opis sytuacji (opcjonalnie)…"></textarea>
+          <button id="report-submit" class="nk-cta-btn" type="button">Wyślij meldunek do silnika</button>
+          <div id="report-feedback" class="nk-muted"></div>
+        </div>
+
+        <div class="nk-card">
+          <div class="nk-card-title">
+            <span>Aktywne blokady i konflikty</span>
+            <span id="blockades-count" class="nk-mono">0</span>
+          </div>
+          <div id="blockades-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+      </section>
+
+      <!-- TAB 03: LOKALIZACJA BEZ GPS (FOTO OCR) -->
+      <section id="view-ocr" class="nk-panel-view">
+        <div class="nk-card nk-gutter-planb">
+          <div class="nk-card-title">
+            <span>Lokalizacja ze zdjęcia (Offline OCR)</span>
+            <span class="nk-mono">Tesseract + R-Tree</span>
+          </div>
+          <p class="nk-muted" style="margin:0;">
+            Zrób zdjęcie szyldu, przystanku lub tabliczki ulicy. Silnik uruchomi lokalny OCR CPU i wyznaczy okrąg triangulacji R-Tree na mapie bez GPS.
+          </p>
+          <input id="photo-input" class="nk-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <button id="photo-submit" class="nk-cta-btn" type="button">Analizuj zdjęcie offline</button>
+          <div id="photo-result" style="display:none;flex-direction:column;gap:8px;"></div>
+        </div>
+      </section>
+
+      <!-- TAB 04: BLACK BOX (SHA-256) -->
+      <section id="view-blackbox" class="nk-panel-view">
+        <div id="blackbox-banner" class="nk-card nk-gutter-route">
+          <div class="nk-card-title">
+            <span>Integralność Czarnej Skrzynki</span>
+            <span id="bb-status-badge" class="nk-badge nk-badge-route nk-mono">VERIFY: PASS</span>
+          </div>
+          <div id="bb-summary" class="nk-mono" style="font-size:12px;">Łańcuch SHA-256: 0 wpisów</div>
+          <div id="bb-head" class="nk-hash-line nk-mono"></div>
+        </div>
+
+        <div class="nk-card">
+          <div class="nk-card-title">
+            <span>Dziennik audit_log (SQLite WAL)</span>
+            <span id="audit-count" class="nk-mono">0</span>
+          </div>
+          <div id="audit-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Bottom JetBrains Mono Telemetry Bar -->
+  <footer class="nk-telemetry-bar nk-glass-panel nk-mono">
+    <span id="telemetry-left">[OFFLINE] ENGINE: <strong>petgraph</strong> · DB: <strong>SQLite WAL</strong> · POIs: <strong id="tel-pois">0</strong></span>
+    <span id="telemetry-right">BLACKBOX: <strong id="tel-bb">sha256: genesis ✓</strong></span>
+  </footer>
+
+  <!-- Command Bar Modal (Cmd/Ctrl+K) -->
+  <div id="command-modal" class="nk-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="nk-modal nk-glass-panel nk-ai-glow-border">
+      <div class="nk-card-title">
+        <span>Szybkie wyszukiwanie kryzysowe (find_nearest)</span>
+        <span class="nk-kbd nk-mono">ESC</span>
+      </div>
+      <input id="command-input" class="nk-input" type="text" placeholder="Filtruj POI w Warszawie (np. Apteka, Metro, Szpital)…" />
+      <div class="nk-quick-grid">
+        <button class="nk-quick-btn nk-mono" data-nearest="hospital" type="button">SZPITAL</button>
+        <button class="nk-quick-btn nk-mono" data-nearest="pharmacy" type="button">APTEKA</button>
+        <button class="nk-quick-btn nk-mono" data-nearest="shelter" type="button">SCHRON</button>
+        <button class="nk-quick-btn nk-mono" data-nearest="police" type="button">POLICJA</button>
+        <button class="nk-quick-btn nk-mono" data-nearest="metro_station" type="button">METRO</button>
+      </div>
+      <div id="command-results" class="nk-search-results"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

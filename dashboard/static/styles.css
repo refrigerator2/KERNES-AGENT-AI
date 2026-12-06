@@ -1,0 +1,628 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--nk-bg-map);
+  color: var(--nk-text);
+  font-family: var(--nk-font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Full-bleed interactive offline map */
+#map-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+
+#map-canvas.dragging {
+  cursor: grabbing;
+}
+
+/* Floating Left Glass Sidebar (Desktop 400px, inset 18px) */
+.nk-sidebar {
+  position: fixed;
+  top: 18px;
+  left: 18px;
+  bottom: 52px;
+  width: 400px;
+  max-width: calc(100vw - 36px);
+  display: flex;
+  flex-direction: column;
+  z-index: 20;
+  overflow: hidden;
+}
+
+.nk-sheet-handle {
+  display: none;
+}
+
+.nk-brand-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--nk-border);
+}
+
+.nk-brand-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nk-brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--nk-cta-gradient);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: -0.02em;
+}
+
+.nk-brand-title {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.nk-brand-sub {
+  font-size: 11px;
+  color: var(--nk-text-muted);
+}
+
+/* Primary 4-tab bar */
+.nk-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--nk-border);
+}
+
+.nk-tab {
+  border: 0;
+  background: transparent;
+  color: var(--nk-text-muted);
+  font-family: var(--nk-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.nk-tab:hover {
+  background: var(--nk-bg-card);
+  color: var(--nk-text);
+}
+
+.nk-tab.active {
+  background: var(--nk-route-tint);
+  color: var(--nk-route);
+}
+
+.nk-sidebar-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nk-panel-view {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nk-panel-view.active {
+  display: flex;
+}
+
+/* Cards & Inputs */
+.nk-card {
+  background: var(--nk-bg-card);
+  border: 1px solid var(--nk-border);
+  border-radius: var(--nk-radius-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nk-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--nk-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.nk-input,
+.nk-textarea {
+  width: 100%;
+  background: var(--nk-bg-surface-solid);
+  color: var(--nk-text);
+  border: 1px solid var(--nk-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-family: var(--nk-font-sans);
+  font-size: 13px;
+  outline: none;
+}
+
+.nk-input:focus,
+.nk-textarea:focus {
+  border-color: var(--nk-route);
+}
+
+.nk-mode-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.nk-mode-btn {
+  border: 1px solid var(--nk-border);
+  background: var(--nk-bg-surface-solid);
+  color: var(--nk-text-muted);
+  border-radius: 9px;
+  padding: 7px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nk-mode-btn.active {
+  background: var(--nk-route-tint);
+  border-color: var(--nk-route);
+  color: var(--nk-route);
+}
+
+.nk-mode-btn[data-mode="ambulance"].active,
+.nk-mode-btn[data-mode="vehicle"].active {
+  background: var(--nk-plan-b-tint);
+  border-color: var(--nk-plan-b);
+  color: var(--nk-plan-b);
+}
+
+.nk-cta-btn {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.nk-cta-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.nk-secondary-btn {
+  background: var(--nk-bg-surface-solid);
+  color: var(--nk-text);
+  border: 1px solid var(--nk-border);
+  border-radius: var(--nk-radius-pill);
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nk-secondary-btn:hover {
+  border-color: var(--nk-route);
+}
+
+/* Route Hero & Steps */
+.nk-route-hero {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nk-route-metrics {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--nk-route);
+}
+
+.nk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.nk-badge-route {
+  background: var(--nk-route-tint);
+  color: var(--nk-route);
+}
+
+.nk-badge-planb {
+  background: var(--nk-plan-b-tint);
+  color: var(--nk-plan-b);
+}
+
+.nk-badge-danger {
+  background: var(--nk-danger-tint);
+  color: var(--nk-danger);
+}
+
+.nk-badge-warning {
+  background: var(--nk-warning-tint);
+  color: var(--nk-warning);
+}
+
+.nk-alert-box {
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--nk-danger-tint);
+  color: var(--nk-text);
+  border: 1px solid var(--nk-danger);
+}
+
+.nk-planb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--nk-plan-b-tint);
+  border: 1px dashed var(--nk-plan-b);
+  font-size: 12px;
+}
+
+.nk-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nk-step-item {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--nk-bg-surface-solid);
+  border: 1px solid var(--nk-border);
+  font-size: 12px;
+}
+
+.nk-step-num {
+  font-weight: 700;
+  color: var(--nk-route);
+}
+
+/* Hazard chips */
+.nk-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nk-chip {
+  border: 1px solid var(--nk-border);
+  background: var(--nk-bg-surface-solid);
+  color: var(--nk-text-muted);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nk-chip.active {
+  background: var(--nk-danger-tint);
+  border-color: var(--nk-danger);
+  color: var(--nk-danger);
+}
+
+/* Top-Center Command Bar (Cmd/Ctrl+K) */
+.nk-command-trigger {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 320px;
+  padding: 9px 14px;
+  border-radius: var(--nk-radius-pill);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--nk-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  z-index: 25;
+  box-shadow: var(--nk-shadow-panel);
+}
+
+.nk-kbd {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--nk-bg-card);
+  border: 1px solid var(--nk-border);
+  color: var(--nk-text);
+  font-size: 11px;
+}
+
+/* Top-Right Status Pill + Theme Toggle */
+.nk-top-right {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 25;
+}
+
+.nk-status-pill {
+  padding: 8px 12px;
+  border-radius: var(--nk-radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nk-dot-ok {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+
+.nk-dot-bad {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-danger);
+  box-shadow: 0 0 8px var(--nk-danger);
+}
+
+.nk-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--nk-radius-pill);
+  border: 1px solid var(--nk-border);
+  background: var(--nk-bg-surface);
+  color: var(--nk-text);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  backdrop-filter: blur(var(--nk-blur));
+}
+
+.nk-icon-btn:hover {
+  border-color: var(--nk-route);
+}
+
+/* Stacked Right Map Controls */
+.nk-map-controls {
+  position: fixed;
+  top: 70px;
+  right: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 25;
+}
+
+.nk-layers-popover {
+  position: fixed;
+  top: 70px;
+  right: 64px;
+  width: 240px;
+  padding: 12px;
+  z-index: 30;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nk-layers-popover.open {
+  display: flex;
+}
+
+.nk-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Bottom JetBrains Mono Telemetry Bar */
+.nk-telemetry-bar {
+  position: fixed;
+  left: 18px;
+  right: 18px;
+  bottom: 12px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--nk-text-muted);
+  z-index: 20;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.nk-telemetry-bar strong {
+  color: var(--nk-text);
+}
+
+/* Command Bar Modal */
+.nk-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 84px;
+  z-index: 50;
+}
+
+.nk-modal-backdrop.open {
+  display: flex;
+}
+
+.nk-modal {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nk-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.nk-quick-btn {
+  border: 1px solid var(--nk-border);
+  background: var(--nk-bg-card);
+  color: var(--nk-text);
+  border-radius: 9px;
+  padding: 8px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nk-quick-btn:hover {
+  border-color: var(--nk-plan-b);
+  background: var(--nk-plan-b-tint);
+  color: var(--nk-plan-b);
+}
+
+.nk-search-results {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nk-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--nk-bg-card);
+  border: 1px solid var(--nk-border);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.nk-result-row:hover {
+  border-color: var(--nk-route);
+}
+
+/* Audit & Blockade items */
+.nk-list-item {
+  background: var(--nk-bg-surface-solid);
+  border: 1px solid var(--nk-border);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.nk-hash-line {
+  font-size: 10.5px;
+  color: var(--nk-text-muted);
+  word-break: break-all;
+}
+
+.nk-muted {
+  color: var(--nk-text-muted);
+  font-size: 12px;
+}
+
+/* Mobile (< 960px): Bottom sheet layout */
+@media (max-width: 959px) {
+  .nk-command-trigger {
+    display: none;
+  }
+
+  .nk-telemetry-bar {
+    display: none;
+  }
+
+  .nk-sidebar {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-width: none;
+    height: 46vh;
+    border-radius: 18px;
+    transition: height 0.2s ease;
+  }
+
+  .nk-sidebar.expanded {
+    height: 78vh;
+  }
+
+  .nk-sheet-handle {
+    display: block;
+    width: 42px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--nk-border);
+    margin: 8px auto 2px;
+    cursor: pointer;
+  }
+}
