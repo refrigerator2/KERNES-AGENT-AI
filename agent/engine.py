@@ -32,7 +32,16 @@ def _server_parameters() -> StdioServerParameters:
 
     env = {
         name: os.environ[name]
-        for name in ("CRISIS_DB_PATH", "CRISIS_GRAPH_PATH", "OLLAMA_HOST", "OLLAMA_MODEL")
+        for name in (
+            "CRISIS_DATA_DIR",
+            "CRISIS_DB_PATH",
+            "CRISIS_BACKUP_DIR",
+            "CRISIS_GRAPH_PATH",
+            "WARSAW_GRAPH_PATH",
+            "OLLAMA_HOST",
+            "OLLAMA_MODEL",
+            "OLLAMA_VLM_MODEL",
+        )
         if name in os.environ
     }
     return StdioServerParameters(command=str(REPO_ROOT / command), args=args, cwd=REPO_ROOT, env=env)

@@ -227,6 +227,9 @@ class TestBrutalCrossLanguageBlackBoxAndConcurrency(unittest.TestCase):
 
                 # 4. Now tamper directly in SQLite and verify BOTH Rust and Go catch row #2!
                 conn = sqlite3.connect(str(temp_db))
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA foreign_keys=ON;")
                 conn.execute("UPDATE audit_log SET result_summary = 'TAMPERED_BY_ATTACKER' WHERE id = 2")
                 conn.commit()
                 conn.close()
@@ -267,6 +270,7 @@ class TestBrutalCrossLanguageBlackBoxAndConcurrency(unittest.TestCase):
                     conn = sqlite3.connect(str(temp_db), timeout=5.0)
                     conn.execute("PRAGMA journal_mode=WAL;")
                     conn.execute("PRAGMA busy_timeout=5000;")
+                    conn.execute("PRAGMA foreign_keys=ON;")
                     while not stop_readers.is_set():
                         conn.execute("SELECT COUNT(*) FROM blockades").fetchone()
                         conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()

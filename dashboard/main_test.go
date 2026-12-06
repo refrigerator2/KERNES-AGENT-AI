@@ -288,3 +288,52 @@ func TestReportAndPhotoValidationAndDelegation(t *testing.T) {
 		t.Fatalf("expected temp upload file %s to be deleted after request", uploadedPath)
 	}
 }
+
+func TestRouteAndFindNearestValidationAndDelegation(t *testing.T) {
+	server, _, _ := setupTestDashboard(t)
+
+	var lastTool string
+	var lastArgs map[string]any
+	server.engineCall = func(_ context.Context, toolName string, arguments any) ([]byte, error) {
+		lastTool = toolName
+		raw, _ := json.Marshal(arguments)
+		_ = json.Unmarshal(raw, &lastArgs)
+		return []byte(`{"found":true,"mode":"foot"}`), nil
+	}
+
+	// /api/route rejects missing destination and invalid JSON.
+	for _, body := range []string{`{"from":"Rondo ONZ"}`, `{invalid`} {
+		rec := httptest.NewRecorder()
+		server.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/route", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for /api/route body %s, got %d", body, rec.Code)
+		}
+	}
+
+	// /api/route delegates with trimmed fields and default foot mode.
+	routeRec := httptest.NewRecorder()
+	server.routes().ServeHTTP(routeRec, httptest.NewRequest(http.MethodPost, "/api/route", strings.NewReader(`{"from":" Rondo ONZ ","to":" Nowy Świat "}`)))
+	if routeRec.Code != http.StatusOK || lastTool != "route" {
+		t.Fatalf("expected 200 route, got code=%d tool=%q body=%s", routeRec.Code, lastTool, routeRec.Body.String())
+	}
+	if lastArgs["from"] != "Rondo ONZ" || lastArgs["to"] != "Nowy Świat" || lastArgs["mode"] != "foot" {
+		t.Fatalf("unexpected route args: %#v", lastArgs)
+	}
+
+	// /api/find-nearest rejects missing category.
+	badNearestRec := httptest.NewRecorder()
+	server.routes().ServeHTTP(badNearestRec, httptest.NewRequest(http.MethodPost, "/api/find-nearest", strings.NewReader(`{"from":"Rondo ONZ"}`)))
+	if badNearestRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing category, got %d", badNearestRec.Code)
+	}
+
+	// /api/find-nearest delegates cleanly with explicit mode.
+	nearestRec := httptest.NewRecorder()
+	server.routes().ServeHTTP(nearestRec, httptest.NewRequest(http.MethodPost, "/api/find-nearest", strings.NewReader(`{"from":"Rondo ONZ","category":"hospital","mode":"ambulance"}`)))
+	if nearestRec.Code != http.StatusOK || lastTool != "find_nearest" {
+		t.Fatalf("expected 200 find_nearest, got code=%d tool=%q body=%s", nearestRec.Code, lastTool, nearestRec.Body.String())
+	}
+	if lastArgs["from"] != "Rondo ONZ" || lastArgs["category"] != "hospital" || lastArgs["mode"] != "ambulance" {
+		t.Fatalf("unexpected find_nearest args: %#v", lastArgs)
+	}
+}

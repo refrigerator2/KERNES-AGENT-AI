@@ -241,6 +241,8 @@ func (server *DashboardServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/events", server.handleEventsSSE)
 	mux.HandleFunc("POST /api/report", server.handleReport)
 	mux.HandleFunc("POST /api/photo", server.handlePhotoUpload)
+	mux.HandleFunc("POST /api/route", server.handleRoute)
+	mux.HandleFunc("POST /api/find-nearest", server.handleFindNearest)
 	mux.HandleFunc("/", server.handleRootOrStatic)
 	return withLocalCORS(mux)
 }
@@ -546,6 +548,76 @@ func (server *DashboardServer) handlePhotoUpload(writer http.ResponseWriter, req
 	_, _ = writer.Write(rawResult)
 }
 
+func (server *DashboardServer) handleRoute(writer http.ResponseWriter, request *http.Request) {
+	request.Body = http.MaxBytesReader(writer, request.Body, maxReportBodyBytes)
+	var payload struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	payload.From = strings.TrimSpace(payload.From)
+	payload.To = strings.TrimSpace(payload.To)
+	payload.Mode = strings.TrimSpace(payload.Mode)
+	if payload.From == "" || payload.To == "" {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "from and to are required"})
+		return
+	}
+	if payload.Mode == "" {
+		payload.Mode = "foot"
+	}
+	rawResult, err := server.engineCall(request.Context(), "route", map[string]any{
+		"from": payload.From,
+		"to":   payload.To,
+		"mode": payload.Mode,
+	})
+	if err != nil {
+		writeJSON(writer, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(rawResult)
+}
+
+func (server *DashboardServer) handleFindNearest(writer http.ResponseWriter, request *http.Request) {
+	request.Body = http.MaxBytesReader(writer, request.Body, maxReportBodyBytes)
+	var payload struct {
+		From     string `json:"from"`
+		Category string `json:"category"`
+		Mode     string `json:"mode"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	payload.From = strings.TrimSpace(payload.From)
+	payload.Category = strings.TrimSpace(payload.Category)
+	payload.Mode = strings.TrimSpace(payload.Mode)
+	if payload.From == "" || payload.Category == "" {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "from and category are required"})
+		return
+	}
+	if payload.Mode == "" {
+		payload.Mode = "foot"
+	}
+	rawResult, err := server.engineCall(request.Context(), "find_nearest", map[string]any{
+		"from":     payload.From,
+		"category": payload.Category,
+		"mode":     payload.Mode,
+	})
+	if err != nil {
+		writeJSON(writer, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(rawResult)
+}
+
 func allowedImageExtension(mimeType string) (string, bool) {
 	switch mimeType {
 	case "image/png":
@@ -578,6 +650,8 @@ func (server *DashboardServer) handleRootOrStatic(writer http.ResponseWriter, re
 			"GET /api/events",
 			"POST /api/report",
 			"POST /api/photo",
+			"POST /api/route",
+			"POST /api/find-nearest",
 		},
 	})
 }
