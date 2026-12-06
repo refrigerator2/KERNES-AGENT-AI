@@ -40,7 +40,14 @@ class FakeOllama(BaseHTTPRequestHandler):
         messages = payload["messages"]
         latest = messages[-1]
         if latest["role"] == "user":
-            if "trasę" in latest["content"]:
+            if "BŁĄD BEZPIECZEŃSTWA" in latest["content"]:
+                message = tool_call("route", from_node=10, to_node=20, mode="foot")
+            elif "HALUCYNUJ" in latest["content"]:
+                message = {
+                    "role": "assistant",
+                    "content": "Idź prosto 700 m przez płonącą Marszałkowską!",
+                }
+            elif "trasę" in latest["content"]:
                 message = tool_call("route", from_node=10, to_node=20, mode="foot")
             elif any(tool["function"]["name"] == "analyze_photo" for tool in payload["tools"]):
                 message = tool_call("analyze_photo", image_path=MODEL_IMAGE_PATH)
@@ -240,3 +247,10 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         first_user_message = self.ollama.requests[0]["messages"][1]["content"]
         self.assertIn("[Meldunek głosowy / Voice transcript]:", first_user_message)
         self.assertNotIn(encoded_wav[:40], json.dumps(self.ollama.requests))
+
+    async def test_blocks_hallucinated_route_and_forces_route_tool_call(self):
+        answer = await self.prompt("HALUCYNUJ trasę dla karetki z ronda ONZ na Nowy Świat.")
+        self.assertNotIn("płonącą Marszałkowską", answer)
+        self.assertIn("[Blokada #12]", answer)
+        self.assertIn("310 m", answer)
+        self.assertGreaterEqual(len(self.ollama.requests), 3)

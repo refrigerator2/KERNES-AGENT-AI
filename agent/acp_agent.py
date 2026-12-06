@@ -44,6 +44,15 @@ ALLOWED_TOOLS = WRITE_TOOLS | {
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 4
 MAX_RESULT_BYTES = 3000
+ROUTING_INTENT_KEYWORDS = (
+    "tras", "objazd", "dojść", "dojsc", "dojechać", "dojechac",
+    "najbliższ", "najblizsz", "droga do", "route", "detour", "nearest", "directions",
+)
+
+
+def requires_routing_tool(prompt_text: str) -> bool:
+    lowered = prompt_text.lower()
+    return any(keyword in lowered for keyword in ROUTING_INTENT_KEYWORDS)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
@@ -290,10 +299,40 @@ class CrisisAgent:
         user_message = {"role": "user", "content": text}
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, *session.messages, user_message]
         attempted_writes = set()
+        called_tools: set[str] = set()
+        routing_guard_retried = False
+        needs_routing = requires_routing_tool(text) and ("route" in tools or "find_nearest" in tools)
         for round_number in range(MAX_TOOL_ROUNDS + 1):
             message = await self.model.chat(messages, definitions)
             calls = message.get("tool_calls", [])
             if not calls:
+                if needs_routing and not (called_tools & {"route", "find_nearest"}):
+                    if not routing_guard_retried and round_number < MAX_TOOL_ROUNDS:
+                        routing_guard_retried = True
+                        messages = [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            user_message,
+                            {
+                                "role": "user",
+                                "content": (
+                                    "BŁĄD BEZPIECZEŃSTWA: Musisz wywołać narzędzie `route` lub `find_nearest` "
+                                    "(NIE pisz tekstu trasy bez wywołania narzędzia)."
+                                ),
+                            },
+                        ]
+                        definitions = [
+                            tool_def for tool_def in definitions
+                            if tool_def["function"]["name"] in {"route", "find_nearest", "geocode"}
+                        ]
+                        continue
+                    safe_refusal = (
+                        "Ze względów bezpieczeństwa nie mogę podać trasy bez obliczeń silnika mapowego. "
+                        "Podaj dokładną ulicę startową i docelową. / "
+                        "For safety, I cannot provide a route without the offline routing engine. "
+                        "Please specify exact start and destination streets."
+                    )
+                    await self.say(session_id, safe_refusal)
+                    return PromptResponse(stop_reason="end_turn")
                 answer = message.get("content", "").strip()
                 if not answer:
                     raise ModelUnavailable("Ollama returned an empty answer")
@@ -306,6 +345,7 @@ class CrisisAgent:
             for call in calls:
                 function = call["function"]
                 name, arguments = function["name"], function["arguments"]
+                called_tools.add(name)
                 content = await self.execute(session_id, name, arguments, tools, photo, attempted_writes)
                 messages.append({"role": "tool", "tool_name": name, "content": content})
         await self.say(session_id, "Osiągnięto limit wywołań narzędzi. / The tool-call limit was reached.")
