@@ -1,144 +1,119 @@
-/* ==========================================================================
- * Nawigator Kryzysowy — Final Approved Design Tokens (100% Offline-Safe)
- * Primary Theme: V4 · Tactical IDE Precision (JB-02 Islands Dark)
- * Light Theme:   V3 · JetBrains AI Glow (JB-04 PyCharm Emerald Light)
- * Figma Source:  https://www.figma.com/design/Ndp7ycCmVyTcsjMvSBbrX5/Nawigator-Kryzysowy
- * ========================================================================== */
+/* Nawigator Kryzysowy — design tokens. Everything is served from disk: no CDN, no remote fonts. */
 
-:root,
-:root[data-theme="dark"] {
-  color-scheme: dark;
-
-  /* Surfaces & Neutrals (JetBrains Islands Dark) */
-  --nk-bg-map: #1E1F22;
-  --nk-bg-surface: rgba(43, 45, 48, 0.92);
-  --nk-bg-surface-solid: #2B2D30;
-  --nk-bg-card: #32353A;
-  --nk-border: #43464E;
-  --nk-text: #DFE1E5;
-  --nk-text-muted: #9DA0A8;
-
-  /* Map Basemap (Neutral Offline OSM Dark) */
-  --nk-map-park: #1E2E26;
-  --nk-map-water: #19293A;
-  --nk-map-building: #26282E;
-  --nk-map-road: #32353D;
-  --nk-map-road-stroke: #282A30;
-  --nk-map-label: #7A7E8A;
-  --nk-dot-casing: #1E1F22;
-
-  /* Semantic & Brand Accents (JetBrains AI) */
-  --nk-route: #9373FF;
-  --nk-route-tint: #262040;
-  --nk-plan-b: #38BDF8;
-  --nk-plan-b-tint: #162C3D;
-  --nk-danger: #FF318C;
-  --nk-danger-tint: #3D172B;
-  --nk-warning: #FDB60D;
-  --nk-warning-tint: #3B2E12;
-  --nk-stale: #7A7E8A;
-
-  /* Gradients */
-  --nk-cta-gradient: linear-gradient(135deg, #7B5CFF 0%, #D946EF 100%);
-  --nk-ai-border-gradient: linear-gradient(135deg, #7B5CFF 0%, #38BDF8 100%);
-
-  /* Geometry & Elevation (V4 Tactical IDE Precision) */
-  --nk-radius-panel: 14px;
-  --nk-radius-card: 11px;
-  --nk-radius-pill: 10px;
-  --nk-blur: 24px;
-  --nk-shadow-panel: 0 12px 32px rgba(0, 0, 0, 0.50), 0 1px 3px rgba(0, 0, 0, 0.28);
-  --nk-gutter-width: 4px;
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 
+:root {
+  --nk-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --nk-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --nk-radius-panel: 20px;
+  --nk-radius-control: 12px;
+  --nk-radius-round: 999px;
+  --nk-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root,
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces & Neutrals (Apple Glass + PyCharm Light) */
-  --nk-bg-map: #F4F7F5;
-  --nk-bg-surface: rgba(255, 255, 255, 0.92);
-  --nk-bg-surface-solid: #FFFFFF;
-  --nk-bg-card: #F3F7F5;
-  --nk-border: #D8E3DE;
-  --nk-text: #1B2120;
-  --nk-text-muted: #586662;
+  /* UI surfaces */
+  --nk-surface: #FFFFFF;
+  --nk-surface-sunken: #F3F4F5;
+  --nk-surface-hover: #E8EAEC;
+  --nk-line: #D9DCDF;
+  --nk-ink: #1B1E24;
+  --nk-ink-soft: #40454E;
+  --nk-ink-muted: #6A707A;
+  --nk-accent: #1E46C7;
+  --nk-accent-press: #17389F;
+  --nk-accent-soft: #E9EDFA;
+  /* "brand" is plain ink now: one dark action colour, no orange */
+  --nk-brand: #1B1E24;
+  --nk-brand-press: #353A43;
+  --nk-brand-soft: #ECEDEF;
+  --nk-brand-deep: #1B1E24;
+  --nk-on-brand: #FFFFFF;
+  --nk-danger-ui: #C9302C;
+  --nk-danger-soft: #FBEDEC;
+  --nk-ok: #2E6B4F;
+  --nk-shadow-float: 0 0 0 1px rgba(27, 30, 36, 0.10), 0 6px 20px rgba(27, 30, 36, 0.10);
+  --nk-shadow-button: 0 0 0 1px rgba(27, 30, 36, 0.12), 0 2px 6px rgba(27, 30, 36, 0.08);
 
-  /* Map Basemap (Neutral Offline OSM Light) */
-  --nk-map-park: #D9F2E1;
-  --nk-map-water: #C7E8F7;
-  --nk-map-building: #E4EBE7;
-  --nk-map-road: #FFFFFF;
-  --nk-map-road-stroke: #D8E2DD;
-  --nk-map-label: #64756F;
+  /* Canvas map (read by app.js through cssVar) */
+  --nk-text: #12161C;
+  --nk-bg-map: #F1F3F2;
   --nk-dot-casing: #FFFFFF;
-
-  /* Semantic & Brand Accents (PyCharm Emerald + AI Glow) */
-  --nk-route: #09B86E;
-  --nk-route-tint: #E4FBF1;
-  --nk-plan-b: #3574F0;
-  --nk-plan-b-tint: #E8F0FE;
-  --nk-danger: #F75464;
-  --nk-danger-tint: #FFE9EC;
-  --nk-warning: #D99B00;
-  --nk-warning-tint: #FEF8D6;
-  --nk-stale: #79837D;
-
-  /* Gradients */
-  --nk-cta-gradient: linear-gradient(135deg, #21D789 0%, #09A36B 100%);
-  --nk-ai-border-gradient: linear-gradient(135deg, #21D789 0%, #3574F0 100%);
-
-  /* Geometry & Elevation (V3 Airy Apple Glass) */
-  --nk-radius-panel: 22px;
-  --nk-radius-card: 15px;
-  --nk-radius-pill: 12px;
-  --nk-blur: 24px;
-  --nk-shadow-panel: 0 10px 28px rgba(15, 23, 42, 0.11), 0 1px 3px rgba(15, 23, 42, 0.05);
-  --nk-gutter-width: 0px;
+  --nk-map-path: #E4E7EA;
+  --nk-map-road-minor: #FFFFFF;
+  --nk-map-road-mid: #FFFFFF;
+  --nk-map-road-major: #FCE3A2;
+  --nk-map-road-casing: #D2D7DC;
+  --nk-map-label: #5F6670;
+  --nk-map-label-major: #262A31;
+  --nk-map-halo: #F1F3F2;
+  --nk-map-route-line: #1E46C7;
+  --nk-map-route-casing: #12307F;
+  --nk-map-pin: #1B1E24;
+  --nk-map-callout: #FFFFFF;
+  --nk-map-outside: rgba(120, 128, 140, 0.16);
+  --nk-plan-b: #1E46C7;
+  --nk-plan-b-tint: #E7F0FF;
+  --nk-danger: #C9302C;
+  --nk-danger-tint: #FDECEA;
+  --nk-warning: #C98A00;
+  --nk-warning-tint: #FFF6DB;
 }
 
-/* Typography (100% local/system fallbacks — ZERO external Google Fonts CDN!) */
-:root {
-  --nk-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --nk-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 
-/* Reusable Surface Helpers */
-.nk-glass-panel {
-  background: var(--nk-bg-surface);
-  backdrop-filter: blur(var(--nk-blur));
-  -webkit-backdrop-filter: blur(var(--nk-blur));
-  border: 1px solid var(--nk-border);
-  border-radius: var(--nk-radius-panel);
-  box-shadow: var(--nk-shadow-panel);
-}
+  --nk-surface: #1C1D21;
+  --nk-surface-sunken: #26282D;
+  --nk-surface-hover: #2F3238;
+  --nk-line: #33363C;
+  --nk-ink: #F3F4F6;
+  --nk-ink-soft: #C9CDD4;
+  --nk-ink-muted: #8D939D;
+  --nk-accent: #5B83FF;
+  --nk-accent-press: #4A6FE6;
+  --nk-accent-soft: #1C2541;
+  --nk-brand: #ECEDEF;
+  --nk-brand-press: #FFFFFF;
+  --nk-brand-soft: #2C2E33;
+  --nk-brand-deep: #F3F4F6;
+  --nk-on-brand: #17191D;
+  --nk-danger-ui: #FF6159;
+  --nk-danger-soft: #3A1F1E;
+  --nk-ok: #7FBF9C;
+  --nk-shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --nk-shadow-button: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 6px rgba(0, 0, 0, 0.35);
 
-.nk-ai-glow-border {
-  position: relative;
-  border: 1.5px solid transparent;
-  background-image:
-    linear-gradient(var(--nk-bg-surface-solid), var(--nk-bg-surface-solid)),
-    var(--nk-ai-border-gradient);
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
+  --nk-text: #F3F4F6;
+  --nk-bg-map: #1E1F22;
+  --nk-dot-casing: #1E1F22;
+  --nk-map-path: #2C2E33;
+  --nk-map-road-minor: #3A3D44;
+  --nk-map-road-mid: #4D515A;
+  --nk-map-road-major: #7A6A4A;
+  --nk-map-road-casing: #18191C;
+  --nk-map-label: #A4A8B1;
+  --nk-map-label-major: #DCDEE3;
+  --nk-map-halo: #1E1F22;
+  --nk-map-route-line: #5B83FF;
+  --nk-map-route-casing: #1C2E6B;
+  --nk-map-pin: #ECEDEF;
+  --nk-map-callout: #2C2E33;
+  --nk-map-outside: rgba(0, 0, 0, 0.35);
+  --nk-plan-b: #5B83FF;
+  --nk-plan-b-tint: #1B2B45;
+  --nk-danger: #FF453A;
+  --nk-danger-tint: #3A1F1E;
+  --nk-warning: #F5B82E;
+  --nk-warning-tint: #3B2E12;
 }
-
-.nk-cta-btn {
-  background: var(--nk-cta-gradient);
-  color: #FFFFFF;
-  font-family: var(--nk-font-mono);
-  font-weight: 700;
-  border: 0;
-  border-radius: var(--nk-radius-pill);
-  cursor: pointer;
-}
-
-.nk-mono {
-  font-family: var(--nk-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* V4 Dark Gutter Stripe (4px left semantic bar) */
-:root[data-theme="dark"] .nk-gutter-route { border-left: 4px solid var(--nk-route); }
-:root[data-theme="dark"] .nk-gutter-danger { border-left: 4px solid var(--nk-danger); }
-:root[data-theme="dark"] .nk-gutter-warning { border-left: 4px solid var(--nk-warning); }
-:root[data-theme="dark"] .nk-gutter-planb { border-left: 4px solid var(--nk-plan-b); }

@@ -216,9 +216,15 @@ pub fn canonical_landmark_category(input: &str) -> Option<&'static str> {
     }
 
     let matches_any_keyword = |keywords: &[&str]| {
-        keywords
-            .iter()
-            .any(|keyword| folded_input.contains(keyword) || tokens.iter().any(|token| token.starts_with(keyword)))
+        keywords.iter().any(|keyword| {
+            if keyword.contains(' ') {
+                folded_input.contains(keyword)
+            } else if keyword.len() <= 3 {
+                tokens.iter().any(|token| *token == *keyword)
+            } else {
+                tokens.iter().any(|token| token.starts_with(keyword))
+            }
+        })
     };
 
     if matches_any_keyword(&["szpital", "klinik", "hospital", "sor", "przychodn", "med"]) {
@@ -230,11 +236,11 @@ pub fn canonical_landmark_category(input: &str) -> Option<&'static str> {
     if matches_any_keyword(&["metro", "metra", "subway", "stacja metra"]) {
         return Some("metro_station");
     }
-    if matches_any_keyword(&["tramwaj", "tram_stop", "tram"]) {
+    if matches_any_keyword(&["tramwaj", "tram stop", "tram"]) {
         return Some("tram_stop");
     }
-    if matches_any_keyword(&["autobus", "bus_stop", "bus", "przystanek"]) {
-        if folded_input.contains("tram") {
+    if matches_any_keyword(&["autobus", "bus stop", "bus", "przystanek"]) {
+        if tokens.iter().any(|token| token.starts_with("tram")) {
             return Some("tram_stop");
         }
         return Some("bus_stop");
@@ -260,7 +266,7 @@ pub fn canonical_landmark_category(input: &str) -> Option<&'static str> {
     if matches_any_keyword(&["policj", "komisariat", "police"]) {
         return Some("police");
     }
-    if matches_any_keyword(&["straz", "fire_station", "remiz"]) {
+    if matches_any_keyword(&["straz", "fire station", "remiz"]) {
         return Some("fire_station");
     }
     if matches_any_keyword(&["paliw", "stacja benz", "orlen", "bp", "shell", "fuel"]) {
@@ -275,6 +281,7 @@ pub fn canonical_landmark_category(input: &str) -> Option<&'static str> {
 /// Detect canonical landmark categories inside free-form Polish/English text (e.g. OCR lines).
 pub fn extract_categories_from_text(text: &str) -> Vec<&'static str> {
     let folded_text = fold_polish_ascii(text);
+    let tokens: Vec<&str> = folded_text.split_whitespace().collect();
     let mut detected_categories = Vec::new();
     let category_rules: &[(&[&str], &'static str)] = &[
         (&["apteka", "apteki", "pharmacy"], "pharmacy"),
@@ -292,9 +299,16 @@ pub fn extract_categories_from_text(text: &str) -> Vec<&'static str> {
         (&["orlen", "paliw", "stacja paliw"], "fuel"),
     ];
     for (keywords, category_name) in category_rules {
-        if keywords.iter().any(|keyword| folded_text.contains(keyword))
-            && !detected_categories.contains(category_name)
-        {
+        let matched = keywords.iter().any(|keyword| {
+            if keyword.contains(' ') {
+                folded_text.contains(keyword)
+            } else if keyword.len() <= 3 {
+                tokens.iter().any(|token| *token == *keyword)
+            } else {
+                tokens.iter().any(|token| token.starts_with(keyword))
+            }
+        });
+        if matched && !detected_categories.contains(category_name) {
             detected_categories.push(*category_name);
         }
     }
@@ -406,6 +420,19 @@ mod tests {
         assert_eq!(fold_polish_ascii("Marszałkowska"), "marszalkowska");
         assert_eq!(fold_polish_ascii("Świętokrzyska"), "swietokrzyska");
         assert_eq!(fold_polish_ascii("Żabka / Łódź"), "zabka / lodz");
+    }
+
+    #[test]
+    fn test_canonical_landmark_category_avoids_midword_false_positives() {
+        assert_eq!(canonical_landmark_category("Kubuś Puchatek"), None);
+        assert_eq!(canonical_landmark_category("profesor"), None);
+        assert_eq!(canonical_landmark_category("komedia"), None);
+        assert_eq!(canonical_landmark_category("bus_stop"), Some("bus_stop"));
+        assert_eq!(canonical_landmark_category("bus"), Some("bus_stop"));
+        assert_eq!(canonical_landmark_category("przystanek autobusowy"), Some("bus_stop"));
+        assert_eq!(canonical_landmark_category("SOR"), Some("hospital"));
+        assert_eq!(canonical_landmark_category("tram_stop"), Some("tram_stop"));
+        assert_eq!(canonical_landmark_category("fire_station"), Some("fire_station"));
     }
 
     #[test]

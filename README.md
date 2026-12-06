@@ -116,7 +116,10 @@ Built by **Tsimur**. Loads `data/warsaw_graph.json` once into `petgraph` memory 
   }
   ```
 * **CLI smoke helpers:** `crisis-engine list-tools`, `crisis-engine call <tool> '<json>'`, `crisis-engine verify-blackbox`.
-* **Exposed MCP Tools:** `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `add_blockade`, `clear_blockade`, `resolve_conflict`, `route`, `find_nearest`, `list_blockades`, `verify_blackbox`.
+* **Exposed MCP Tools:** `geocode`, `locate_by_clues`, `analyze_photo`, `check_conflicts`, `add_blockade`, `clear_blockade`, `resolve_conflict`, `route`, `find_nearest`, `list_blockades`, `verify_blackbox`, `impact_preview`.
+* **Ambulance access ("Dojazd karetek"):** one multi-source Dijkstra from every hospital (OSM POIs named "Szpital", outpatient clinics excluded) gives each road node its ambulance time at 700 m/min under the active blockades.
+  * `impact_preview` takes the same arguments as `add_blockade`, places the hazard on exactly the same edges, and writes nothing (no report, backup or audit entry). It returns `summary_pl` plus counts of crossings that lose access, get ≥30 s slower or drop past the 8-minute EMS norm, and up to three worst places with `[OSM POI #id]` citations. The ACP agent calls it itself before `session/request_permission` for `add_blockade` and shows the summary in the permission window; it is not offered to the model.
+  * `ambulance_coverage` (CLI only, `crisis-engine call ambulance_coverage '{}'`, ~1 MB) buckets every open drivable edge by whole minutes and lists edges that active blockades slowed down or cut off. The dashboard serves it at `GET /api/ambulance-coverage` for the "Dojazd karetek" map layer.
 * **Route Enrichment Fields:** Both `route` and `find_nearest` return `avoided_blockades` (exact `[Blokada #id, Raport #ids]` citations), `soft_danger_buffer_active` (`bool`), `instructions_md` (with `[OSM POI #id: name]` citations), and `backup_route` (*Plan B* disjoint corridor summary), while storing full polyline coordinates in `routes_history` for the dashboard.
 * **Run Engine & Data Builder Test Suites:**
   ```bash

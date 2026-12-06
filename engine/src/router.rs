@@ -306,6 +306,7 @@ impl WarsawGraph {
         if query_variants.is_empty() {
             return Vec::new();
         }
+        let original_is_multiword = query_variants[0].contains(' ');
 
         let mut scored_streets: Vec<(&StreetEntry, f64)> = Vec::new();
         for street_entry in self.streets.values() {
@@ -315,27 +316,38 @@ impl WarsawGraph {
             let mut best_similarity = 0.0f64;
 
             for query_variant in &query_variants {
+                // A single-word fallback derived from a multi-word query (e.g. "narodowy" from
+                // "Stadion Narodowy") must never outscore an exact POI landmark match.
+                let variant_cap = if original_is_multiword && !query_variant.contains(' ') {
+                    0.82
+                } else {
+                    1.0
+                };
                 if target_street == query_variant || target_stripped == query_variant {
-                    best_similarity = 1.0;
-                    break;
-                }
-                if target_stripped.starts_with(query_variant) && query_variant.len() >= 4 {
-                    best_similarity = best_similarity.max(0.95);
+                    best_similarity = best_similarity.max(1.0_f64.min(variant_cap));
+                    if best_similarity >= 1.0 {
+                        break;
+                    }
+                } else if target_stripped.starts_with(query_variant) && query_variant.len() >= 4 {
+                    best_similarity = best_similarity.max(0.95_f64.min(variant_cap));
                 } else if target_stripped.contains(query_variant) && query_variant.len() >= 4 {
-                    best_similarity = best_similarity.max(0.92);
+                    best_similarity = best_similarity.max(0.92_f64.min(variant_cap));
                 } else if target_words.iter().any(|word| *word == query_variant)
                     && query_variant.len() >= 4
                 {
-                    best_similarity = best_similarity.max(0.93);
+                    best_similarity = best_similarity.max(0.93_f64.min(variant_cap));
                 } else {
                     let full_similarity = jaro_winkler(target_stripped, query_variant);
-                    let best_word_similarity = target_words
-                        .iter()
-                        .map(|word| jaro_winkler(word, query_variant))
-                        .fold(0.0f64, f64::max);
-                    best_similarity = best_similarity
-                        .max(full_similarity)
-                        .max(best_word_similarity * 0.96);
+                    let best_word_similarity = if !query_variant.contains(' ') {
+                        target_words
+                            .iter()
+                            .map(|word| jaro_winkler(word, query_variant))
+                            .fold(0.0f64, f64::max)
+                    } else {
+                        0.0
+                    };
+                    let score = full_similarity.max(best_word_similarity * 0.96);
+                    best_similarity = best_similarity.max(score.min(variant_cap));
                 }
             }
 
@@ -446,10 +458,56 @@ impl WarsawGraph {
         cross_street_query: Option<&str>,
     ) -> Result<Value> {
         let street_candidates = self.match_street_candidates(street_query, 5);
-        if street_candidates.is_empty() {
+        let no_cross = cross_street_query
+            .map(|value| value.trim().is_empty())
+            .unwrap_or(true);
+        let strong_street = street_candidates
+            .first()
+            .map(|(_, sim)| *sim >= 0.90)
+            .unwrap_or(false);
+
+        // Named landmarks (e.g. "Stadion Narodowy", "Pałac Kultury") are POIs, not streets:
+        // check FTS5 before accepting a weak fuzzy street match like "Rondo Sprawiedliwych...".
+        if no_cross && !strong_street {
+            if let Ok(matching_pois) = database.search_pois_fts(street_query, None, 5) {
+                if let Some(best_poi) = matching_pois.into_iter().next() {
+                    if let Some(node_index) = self.nearest_node(best_poi.lat, best_poi.lon) {
+                        let resolved_node = &self.graph[node_index];
+                        let street_label = if !best_poi.street.trim().is_empty() {
+                            best_poi.street.clone()
+                        } else {
+                            self.describe_node_location(node_index)
+                        };
+                        let citation = format!("[OSM POI #{}: {} ({})]", best_poi.id, best_poi.name, best_poi.category);
+                        return Ok(json!({
+                            "found": true,
+                            "ambiguous": false,
+                            "street": street_label,
+                            "poi_name": best_poi.name,
+                            "citation": citation,
+                            "cross_street": Value::Null,
+                            "node_id": resolved_node.id,
+                            "lat": resolved_node.lat,
+                            "lon": resolved_node.lon,
+                            "is_major_road": false,
+                            "confidence": 0.95,
+                            "match_type": "poi_landmark",
+                            "edge_ids": [],
+                            "nearby_landmarks": [{
+                                "citation": citation,
+                                "category": best_poi.category,
+                                "distance_m": 0.0
+                            }]
+                        }));
+                    }
+                }
+            }
+        }
+
+        if street_candidates.is_empty() || street_candidates[0].1 < 0.80 {
             return Ok(json!({
                 "found": false,
-                "error": format!("Nie znaleziono ulicy pasującej do '{}'. Podaj nazwę ulicy lub pobliski punkt orientacyjny.", street_query),
+                "error": format!("Nie znaleziono ulicy ani obiektu pasującego do '{}'. Podaj nazwę ulicy lub pobliski punkt orientacyjny.", street_query),
                 "candidates": []
             }));
         }
@@ -787,7 +845,7 @@ impl WarsawGraph {
         anyhow::bail!("Could not resolve location '{}'", query_text)
     }
 
-    fn build_blocked_edge_map(
+    pub(crate) fn build_blocked_edge_map(
         &self,
         active_blockades: &[BlockadeRecord],
         travel_mode: &str,
@@ -902,7 +960,7 @@ impl WarsawGraph {
         }
     }
 
-    fn edge_cost_for_mode(
+    pub(crate) fn edge_cost_for_mode(
         edge: &GraphEdge,
         travel_mode: &str,
         edge_cost_multipliers: &HashMap<String, f64>,
@@ -1219,28 +1277,77 @@ impl WarsawGraph {
             last_from_index: NodeIndex,
             last_to_index: NodeIndex,
         }
-        let mut street_legs: Vec<StreetLeg> = Vec::new();
+        let mut raw_legs: Vec<StreetLeg> = Vec::new();
         for (from_node_index, to_node_index, edge) in &traversed_segments {
-            let continues_same_street = street_legs
+            let continues_same_street = raw_legs
                 .last()
                 .map(|last_leg| {
                     fold_polish_ascii(&last_leg.street_name) == fold_polish_ascii(&edge.street)
                 })
                 .unwrap_or(false);
             if continues_same_street {
-                if let Some(last_leg) = street_legs.last_mut() {
+                if let Some(last_leg) = raw_legs.last_mut() {
                     last_leg.distance_meters += edge.length_m;
                     last_leg.last_from_index = *from_node_index;
                     last_leg.last_to_index = *to_node_index;
                 }
             } else {
-                street_legs.push(StreetLeg {
+                raw_legs.push(StreetLeg {
                     street_name: edge.street.clone(),
                     distance_meters: edge.length_m,
                     first_from_index: *from_node_index,
                     first_to_index: *to_node_index,
                     last_from_index: *from_node_index,
                     last_to_index: *to_node_index,
+                });
+            }
+        }
+
+        // Absorb tiny unnamed OSM junction connectors ("Droga (...)", <= 40 m) into adjacent
+        // named streets so they don't clutter turn instructions or split one street in two.
+        let mut street_legs: Vec<StreetLeg> = Vec::with_capacity(raw_legs.len());
+        let mut pending_prefix_meters = 0.0f64;
+        for mut leg in raw_legs {
+            let is_tiny_unnamed =
+                leg.street_name.starts_with("Droga (") && leg.distance_meters <= 40.0;
+            if is_tiny_unnamed {
+                if let Some(last_leg) = street_legs.last_mut() {
+                    last_leg.distance_meters += leg.distance_meters;
+                } else {
+                    pending_prefix_meters += leg.distance_meters;
+                }
+                continue;
+            }
+            if pending_prefix_meters > 0.0 {
+                leg.distance_meters += pending_prefix_meters;
+                pending_prefix_meters = 0.0;
+            }
+            let same_as_previous = street_legs
+                .last()
+                .map(|last_leg| {
+                    fold_polish_ascii(&last_leg.street_name) == fold_polish_ascii(&leg.street_name)
+                })
+                .unwrap_or(false);
+            if same_as_previous {
+                if let Some(last_leg) = street_legs.last_mut() {
+                    last_leg.distance_meters += leg.distance_meters;
+                    last_leg.last_from_index = leg.last_from_index;
+                    last_leg.last_to_index = leg.last_to_index;
+                }
+            } else {
+                street_legs.push(leg);
+            }
+        }
+        if street_legs.is_empty() && pending_prefix_meters > 0.0 {
+            if let Some((first_from, first_to, first_edge)) = traversed_segments.first() {
+                let (last_from, last_to, _) = traversed_segments.last().unwrap();
+                street_legs.push(StreetLeg {
+                    street_name: first_edge.street.clone(),
+                    distance_meters: pending_prefix_meters,
+                    first_from_index: *first_from,
+                    first_to_index: *first_to,
+                    last_from_index: *last_from,
+                    last_to_index: *last_to,
                 });
             }
         }

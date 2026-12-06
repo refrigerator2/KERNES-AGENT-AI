@@ -296,6 +296,7 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                     "analyze_photo",
                     "check_conflicts",
                     "add_blockade",
+                    "impact_preview",
                     "clear_blockade",
                     "resolve_conflict",
                     "route",
@@ -502,7 +503,7 @@ class TestRustMcpEngineReliability(unittest.TestCase):
             check=True,
         )
         tools = json.loads(list_proc.stdout)
-        self.assertEqual(len(tools), 11)
+        self.assertEqual(len(tools), 12)
 
         verify_proc = subprocess.run(
             [str(ENGINE_BINARY), "verify-blackbox"],
@@ -628,6 +629,83 @@ class TestRustMcpEngineReliability(unittest.TestCase):
                     },
                 )
                 self.assertFalse(route_after_clear["soft_danger_buffer_active"])
+
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                for pipe in (process.stdin, process.stdout, process.stderr):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+
+    def test_warsaw_edge_cases_route_merging_and_impact_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="nk_edge_") as temp_dir_str:
+            temp_dir = Path(temp_dir_str)
+            process = self._spawn_mcp(temp_dir)
+            assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+            req_id = 1
+
+            def call_tool(name: str, arguments: dict) -> dict:
+                nonlocal req_id
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }
+                req_id += 1
+                process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+                line = process.stdout.readline()
+                resp = json.loads(line)
+                self.assertNotIn("error", resp, f"MCP error on {name}: {resp}")
+                return json.loads(resp["result"]["content"][0]["text"])
+
+            try:
+                # 1. Foot route Emilii Plater -> Stadion Narodowy must absorb tiny unnamed
+                # "Droga (tertiary)" connectors so Tamka & Most Świętokrzyski are not omitted.
+                stadion_route = call_tool(
+                    "route",
+                    {"from": "54651470", "to": "5264586819", "mode": "foot"},
+                )
+                self.assertTrue(stadion_route["found"])
+                instructions = stadion_route["instructions_md"]
+                self.assertNotIn("Droga (tertiary)", instructions)
+                self.assertIn("Most Świętokrzyski", instructions)
+                self.assertIn("Tamka", instructions)
+                self.assertEqual(instructions.count("Zamoście"), 1)
+                self.assertEqual(instructions.count("Sokola"), 1)
+
+                # 2. Same start == end returns 0 m, 0 steps cleanly.
+                same_node = call_tool(
+                    "route",
+                    {"from": "54651470", "to": "54651470", "mode": "foot"},
+                )
+                self.assertTrue(same_node["found"])
+                self.assertEqual(same_node["total_distance_m"], 0.0)
+                self.assertEqual(same_node["steps_count"], 0)
+
+                # 3. Polish declensions in route endpoints.
+                declined = call_tool(
+                    "route",
+                    {"from": "Marszałkowskiej", "to": "Świętokrzyskiej", "mode": "foot"},
+                )
+                self.assertTrue(declined["found"])
+                self.assertEqual(declined["from"]["label"], "Marszałkowska")
+
+                # 4. Major-road impact_preview stays compact (<1500 bytes / <400 tokens) & read-only.
+                preview = call_tool(
+                    "impact_preview",
+                    {"street": "Marszałkowska", "hazard_type": "fire"},
+                )
+                self.assertTrue(preview["found"])
+                self.assertIn("summary_pl", preview)
+                self.assertNotIn("summary_pl", preview["ambulance_impact"])
+                self.assertLess(len(json.dumps(preview, ensure_ascii=False)), 1500)
+                self.assertEqual(call_tool("list_blockades", {})["count"], 0)
 
                 process.stdin.close()
                 self.assertEqual(process.wait(timeout=5), 0)
