@@ -1,6 +1,9 @@
 import asyncio
+import base64
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -139,10 +142,12 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("result", frame, frame)
         return frame["result"]
 
-    async def prompt(self, text=None, permission=None, image=None):
+    async def prompt(self, text=None, permission=None, image=None, audio=None, audio_mime="audio/wav"):
         blocks = [{"type": "text", "text": text}] if text else []
         if image is not None:
             blocks.append({"type": "image", "mimeType": "image/png", "data": image})
+        if audio is not None:
+            blocks.append({"type": "audio", "mimeType": audio_mime, "data": audio})
         await self.send(id=3, method="session/prompt", params={
             "sessionId": self.session_id,
             "prompt": blocks,
@@ -211,3 +216,27 @@ class AgentSmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(record["path"]).suffix, ".png")
         self.assertFalse(Path(record["path"]).exists())
         self.assertNotIn(ONE_PIXEL_PNG, json.dumps(self.ollama.requests))
+
+    async def test_transcribes_acp_audio_offline_and_rejects_bad_mime(self):
+        rejected = await self.prompt(audio=ONE_PIXEL_PNG, audio_mime="audio/x-invalid")
+        self.assertIn("WAV, MP3", rejected)
+
+        whisper_cache = ROOT / "data" / "whisper"
+        if not whisper_cache.exists() or not shutil.which("espeak-ng"):
+            self.skipTest("Offline Whisper model cache or espeak-ng not present")
+
+        with tempfile.TemporaryDirectory() as audio_temp_dir:
+            wav_path = Path(audio_temp_dir) / "voice.wav"
+            subprocess.run(
+                ["espeak-ng", "-v", "pl", "-s", "130", "Zgłaszam pożar na Marszałkowskiej.", "-w", str(wav_path)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            encoded_wav = base64.b64encode(wav_path.read_bytes()).decode("ascii")
+
+        answer = await self.prompt(audio=encoded_wav, permission="allow_once")
+        self.assertTrue(answer.strip())
+        first_user_message = self.ollama.requests[0]["messages"][1]["content"]
+        self.assertIn("[Meldunek głosowy / Voice transcript]:", first_user_message)
+        self.assertNotIn(encoded_wav[:40], json.dumps(self.ollama.requests))

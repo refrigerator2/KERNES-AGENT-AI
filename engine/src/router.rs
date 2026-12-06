@@ -12,7 +12,7 @@ use strsim::jaro_winkler;
 use crate::db::{BlockadeRecord, CrisisDb, PoiRecord};
 use crate::polish::{
     bearing_deg, canonical_landmark_category, fold_polish_ascii, haversine_m,
-    normalize_street_query, relative_side_pl, turn_action_pl, turn_delta_deg,
+    normalize_street_query, relative_side_pl, strip_street_prefix, turn_action_pl, turn_delta_deg,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -310,24 +310,25 @@ impl WarsawGraph {
         let mut scored_streets: Vec<(&StreetEntry, f64)> = Vec::new();
         for street_entry in self.streets.values() {
             let target_street = &street_entry.folded_name;
-            let target_words: Vec<&str> = target_street.split_whitespace().collect();
+            let target_stripped = strip_street_prefix(target_street);
+            let target_words: Vec<&str> = target_stripped.split_whitespace().collect();
             let mut best_similarity = 0.0f64;
 
             for query_variant in &query_variants {
-                if target_street == query_variant {
+                if target_street == query_variant || target_stripped == query_variant {
                     best_similarity = 1.0;
                     break;
                 }
-                if target_street.starts_with(query_variant) && query_variant.len() >= 4 {
+                if target_stripped.starts_with(query_variant) && query_variant.len() >= 4 {
                     best_similarity = best_similarity.max(0.95);
-                } else if target_street.contains(query_variant) && query_variant.len() >= 4 {
+                } else if target_stripped.contains(query_variant) && query_variant.len() >= 4 {
                     best_similarity = best_similarity.max(0.92);
                 } else if target_words.iter().any(|word| *word == query_variant)
                     && query_variant.len() >= 4
                 {
                     best_similarity = best_similarity.max(0.93);
                 } else {
-                    let full_similarity = jaro_winkler(target_street, query_variant);
+                    let full_similarity = jaro_winkler(target_stripped, query_variant);
                     let best_word_similarity = target_words
                         .iter()
                         .map(|word| jaro_winkler(word, query_variant))

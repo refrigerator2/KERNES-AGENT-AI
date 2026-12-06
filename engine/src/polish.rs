@@ -45,10 +45,13 @@ const STREET_PREFIXES: &[&str] = &[
     "osiedlu ",
     "os ",
     "rondo ",
+    "ronda ",
     "rondzie ",
     "most ",
+    "mostu ",
     "moscie ",
     "skwer ",
+    "skweru ",
     "skwerze ",
     "gen ",
     "generala ",
@@ -57,11 +60,9 @@ const STREET_PREFIXES: &[&str] = &[
     "im ",
 ];
 
-/// Strip common Polish street type prefixes and generate nominative stem candidates
-/// for locative/genitive forms like "Marszałkowskiej", "Świętokrzyskiej", "Tamce", "Nowym Świecie".
-pub fn normalize_street_query(input: &str) -> Vec<String> {
-    let folded_query = fold_polish_ascii(input);
-    let mut stripped_query = folded_query.as_str();
+/// Strip leading Polish street-type prefixes ("ul ", "aleja ", "rondo ", etc.) from a folded name.
+pub fn strip_street_prefix(folded_input: &str) -> &str {
+    let mut stripped_query = folded_input;
     loop {
         let mut prefix_removed = false;
         for prefix in STREET_PREFIXES {
@@ -75,6 +76,14 @@ pub fn normalize_street_query(input: &str) -> Vec<String> {
             break;
         }
     }
+    stripped_query
+}
+
+/// Strip common Polish street type prefixes and generate nominative stem candidates
+/// for locative/genitive forms like "Marszałkowskiej", "Świętokrzyskiej", "Tamce", "Nowym Świecie".
+pub fn normalize_street_query(input: &str) -> Vec<String> {
+    let folded_query = fold_polish_ascii(input);
+    let stripped_query = strip_street_prefix(folded_query.as_str());
 
     let mut normalized_candidates = Vec::new();
     let push_unique = |list: &mut Vec<String>, candidate: String| {
@@ -85,9 +94,6 @@ pub fn normalize_street_query(input: &str) -> Vec<String> {
     };
 
     push_unique(&mut normalized_candidates, stripped_query.to_string());
-    if stripped_query != folded_query {
-        push_unique(&mut normalized_candidates, folded_query.clone());
-    }
 
     let words: Vec<&str> = stripped_query.split_whitespace().collect();
     if !words.is_empty() {
@@ -140,9 +146,19 @@ fn stem_word_candidates(word: &str) -> Vec<String> {
     if let Some(stem) = word.strip_suffix("skiej") {
         push_variant(format!("{stem}ska"));
         push_variant(format!("{stem}ski"));
+    } else if let Some(stem) = word.strip_suffix("skich") {
+        push_variant(format!("{stem}skie"));
+        push_variant(format!("{stem}ska"));
+        push_variant(format!("{stem}ski"));
     } else if let Some(stem) = word.strip_suffix("ckiej") {
         push_variant(format!("{stem}cka"));
         push_variant(format!("{stem}cki"));
+    } else if let Some(stem) = word.strip_suffix("ich") {
+        push_variant(format!("{stem}ie"));
+        push_variant(format!("{stem}i"));
+    } else if let Some(stem) = word.strip_suffix("ych") {
+        push_variant(format!("{stem}e"));
+        push_variant(format!("{stem}y"));
     } else if let Some(stem) = word.strip_suffix("iej") {
         push_variant(format!("{stem}ia"));
         push_variant(format!("{stem}a"));
