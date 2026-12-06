@@ -129,6 +129,18 @@
           <div id="report-feedback" class="nk-muted"></div>
         </div>
 
+        <div class="nk-card nk-gutter-planb">
+          <div class="nk-card-title">
+            <span>Symulator chaosu informacyjnego</span>
+            <span class="nk-mono">demo_reports.json</span>
+          </div>
+          <p class="nk-muted" style="margin:0;">
+            Odtwarza prawdziwe chaotyczne meldunki (duplikaty, sprzeczności, odmiana polska) przez silnik — z tą samą bramką zgody operatora.
+          </p>
+          <button id="demo-replay" class="nk-cta-btn" type="button">▶ Odtwórz meldunki kryzysowe</button>
+          <div id="demo-feed" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
         <div class="nk-card">
           <div class="nk-card-title">
             <span>Aktywne blokady i konflikty</span>
@@ -163,6 +175,7 @@
           </div>
           <div id="bb-summary" class="nk-mono" style="font-size:12px;">Łańcuch SHA-256: 0 wpisów</div>
           <div id="bb-head" class="nk-hash-line nk-mono"></div>
+          <a id="bb-export" class="nk-cta-btn" href="/api/blackbox/export" download style="text-align:center;text-decoration:none;">⬇ Eksportuj Czarną Skrzynkę (JSON → pendrive)</a>
         </div>
 
         <div class="nk-card">
@@ -178,7 +191,7 @@
 
   <!-- Bottom JetBrains Mono Telemetry Bar -->
   <footer class="nk-telemetry-bar nk-glass-panel nk-mono">
-    <span id="telemetry-left">[OFFLINE] ENGINE: <strong>petgraph</strong> · DB: <strong>SQLite WAL</strong> · POIs: <strong id="tel-pois">0</strong></span>
+    <span id="telemetry-left">[OFFLINE] ENGINE: <strong>petgraph</strong> · DB: <strong>SQLite WAL</strong> · POIs: <strong id="tel-pois">0</strong> · AI: <strong id="tel-ai">…</strong></span>
     <span id="telemetry-right">BLACKBOX: <strong id="tel-bb">sha256: genesis ✓</strong></span>
   </footer>
 

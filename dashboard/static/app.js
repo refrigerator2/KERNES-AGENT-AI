@@ -426,7 +426,7 @@
     const alertEl = document.getElementById("route-alert");
     const avoided = routeData.avoided_blockades || [];
     if (avoided.length > 0 || routeData.soft_danger_buffer_active) {
-      const ids = avoided.map((b) => `#${b.id}`).join(", ");
+      const ids = avoided.map((b) => `#${b.blockade_id ?? b.id}`).join(", ");
       const buf = routeData.soft_danger_buffer_active ? " · Soft Danger Buffer (2×)" : "";
       alertEl.textContent = `Objazd aktywnych blokad ${ids}${buf}`;
       alertEl.style.display = "block";
@@ -606,8 +606,8 @@
       out.innerHTML = `<div class="nk-alert-box">${escapeHtml(result.error || "Błąd analizy zdjęcia.")}</div>`;
       return;
     }
-    const clues = (result.text_clues || []).join(", ") || "brak";
-    const candidates = result.candidates || [];
+    const clues = (result.extracted_clues?.text_clues || []).join(", ") || "brak";
+    const candidates = result.location_candidates || [];
     let html = `<div class="nk-muted nk-mono">OCR (${elapsedMs}ms) · wskazówki: ${escapeHtml(clues)}</div>`;
     if (candidates.length > 0) {
       const top = candidates[0];
@@ -618,8 +618,8 @@
       renderMap();
       html += `
         <div class="nk-list-item nk-gutter-planb">
-          <strong>${escapeHtml(top.location_label || top.street || "Kandydat #1")}</strong>
-          <div class="nk-muted nk-mono">R-Tree 120m · pewność ${Math.round((top.confidence || 0.7) * 100)}%</div>
+          <strong>${escapeHtml(top.intersection || "Kandydat #1")}</strong>
+          <div class="nk-muted nk-mono">R-Tree 120m · pewność ${Math.round((top.confidence ?? 0) * 100)}%</div>
           <button id="use-ocr-origin" class="nk-cta-btn" type="button">Tak, jestem tutaj → Wyznacz trasę</button>
         </div>
       `;
@@ -630,11 +630,72 @@
     const useBtn = document.getElementById("use-ocr-origin");
     if (useBtn && candidates[0]) {
       useBtn.addEventListener("click", () => {
-        document.getElementById("route-from").value = candidates[0].location_label || candidates[0].street || "";
+        document.getElementById("route-from").value = candidates[0].intersection || "";
         document.querySelector('.nk-tab[data-tab="route"]').click();
       });
     }
   });
+
+  // Chaos replay: feeds curated demo_reports.json through the engine one by one, so the map fills up live.
+  function describeReplayOutcome(data) {
+    if (data.skipped) return { cls: "nk-gutter-planb", text: `↷ ${data.reason}` };
+    const result = data.result || {};
+    if (data.error || result.error) return { cls: "nk-gutter-danger", text: `✗ ${data.error || result.error}` };
+    if (result.permission_required) return { cls: "nk-gutter-danger", text: "⚠️ Główna arteria + 1 zgłoszenie obywatela → czeka na zgodę operatora (ACP)" };
+    if (result.saved) {
+      const status = result.blockade?.status || "?";
+      return { cls: "nk-gutter-route", text: `✓ ${result.citation || ""} · ${String(status).toUpperCase()} · ${result.outcome || ""}` };
+    }
+    return { cls: "nk-gutter-danger", text: `✗ ${result.reason || "Nie zapisano"}` };
+  }
+
+  document.getElementById("demo-replay").addEventListener("click", async () => {
+    const btn = document.getElementById("demo-replay");
+    const feed = document.getElementById("demo-feed");
+    btn.disabled = true;
+    feed.innerHTML = "";
+    try {
+      const listResp = await fetch("/api/demo/reports");
+      const list = await listResp.json();
+      if (!listResp.ok) throw new Error(list.error || "Brak pliku demo_reports.json");
+      for (const report of list.reports || []) {
+        const row = document.createElement("div");
+        row.className = "nk-list-item";
+        row.innerHTML = `<div><strong class="nk-mono">#${report.id} [${escapeHtml(report.source_tier)}]</strong> ${escapeHtml(report.raw_text)}</div>
+          <div class="nk-muted nk-mono">przetwarzanie…</div>`;
+        feed.prepend(row);
+        const resp = await fetch("/api/demo/replay", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: report.id }),
+        });
+        const outcome = describeReplayOutcome(await resp.json());
+        row.classList.add(outcome.cls);
+        row.lastElementChild.textContent = outcome.text;
+        await refreshState();
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    } catch (err) {
+      feed.insertAdjacentHTML("afterbegin", `<div class="nk-alert-box">${escapeHtml(err.message || err)}</div>`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // System health: local DB, engine binary and the local Ollama model (no external hosts are contacted).
+  async function refreshHealth() {
+    const el = document.getElementById("tel-ai");
+    try {
+      const health = await (await fetch("/api/health")).json();
+      const ai = health.ollama || {};
+      el.textContent = ai.model_ok ? `${ai.model} ✓` : ai.reachable ? `${ai.model} brak modelu ✗` : "Ollama offline ✗";
+      if (!health.engine_available) el.textContent += " · silnik ✗";
+    } catch (_) {
+      el.textContent = "serwer ✗";
+    }
+  }
+  refreshHealth();
+  setInterval(refreshHealth, 15000);
 
   // Theme Toggle (V4 Islands Dark <-> V3 PyCharm Light)
   document.getElementById("theme-toggle").addEventListener("click", () => {

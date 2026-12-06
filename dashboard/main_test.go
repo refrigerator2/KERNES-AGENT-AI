@@ -337,3 +337,141 @@ func TestRouteAndFindNearestValidationAndDelegation(t *testing.T) {
 		t.Fatalf("unexpected find_nearest args: %#v", lastArgs)
 	}
 }
+
+func TestReportForcesCitizenTierAndNoCORS(t *testing.T) {
+	server, _, _ := setupTestDashboard(t)
+	var lastArgs map[string]any
+	server.engineCall = func(_ context.Context, _ string, arguments any) ([]byte, error) {
+		raw, _ := json.Marshal(arguments)
+		_ = json.Unmarshal(raw, &lastArgs)
+		return []byte(`{"saved":false,"permission_required":true}`), nil
+	}
+
+	// A client claiming to be a responder must not bypass the engine's major-road permission gate.
+	req := httptest.NewRequest(http.MethodPost, "/api/report",
+		strings.NewReader(`{"street":"Marszałkowska","hazard_type":"fire","source_tier":"responder"}`))
+	req.Header.Set("Origin", "http://evil.example")
+	rec := httptest.NewRecorder()
+	server.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if lastArgs["source_tier"] != "citizen" {
+		t.Fatalf("expected source_tier forced to citizen, got %#v", lastArgs["source_tier"])
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected no CORS header, got %q", got)
+	}
+}
+
+func TestEngineCallSurvivesClientDisconnect(t *testing.T) {
+	server, _, tempDir := setupTestDashboard(t)
+	marker := filepath.Join(tempDir, "engine-finished")
+	fakeEngine := filepath.Join(tempDir, "fake-engine.sh")
+	script := "#!/bin/sh\nsleep 0.3\necho done > " + marker + "\necho '{}'\n"
+	if err := os.WriteFile(fakeEngine, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake engine: %v", err)
+	}
+	server.config.EngineBinaryPath = fakeEngine
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the client is already gone when the engine starts
+	if _, err := server.callRustEngineCLI(ctx, "add_blockade", map[string]any{}); err != nil {
+		t.Fatalf("engine call should finish despite cancelled request: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("engine was killed before finishing: %v", err)
+	}
+}
+
+func TestDemoReplayFeedsCuratedReportThroughPermissionGate(t *testing.T) {
+	server, _, tempDir := setupTestDashboard(t)
+	server.config.DemoReportsPath = filepath.Join(tempDir, "demo_reports.json")
+	demo := `[
+	 {"id":1,"raw_text":"Na Marszałkowskiej runęło drzewo","source_tier":"responder","street_norm":"Marszałkowska",
+	  "cross_street_norm":"Świętokrzyska","hazard_type":"fallen_tree","severity":"vehicle_blocked","confidence":0.95,"notes":"n"},
+	 {"id":8,"raw_text":"widzę kościół","source_tier":"citizen","street_norm":"Świętokrzyska",
+	  "cross_street_norm":null,"hazard_type":"lost_user_clues","severity":"info","confidence":0.5,"notes":"n"}]`
+	if err := os.WriteFile(server.config.DemoReportsPath, []byte(demo), 0o600); err != nil {
+		t.Fatalf("write demo reports: %v", err)
+	}
+	var calls int
+	var lastArgs map[string]any
+	server.engineCall = func(_ context.Context, toolName string, arguments any) ([]byte, error) {
+		calls++
+		raw, _ := json.Marshal(arguments)
+		_ = json.Unmarshal(raw, &lastArgs)
+		return []byte(`{"saved":true,"citation":"[Blokada #1], [Raport #1]"}`), nil
+	}
+	replay := func(body string) (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		server.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/demo/replay", strings.NewReader(body)))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	code, out := replay(`{"id":1}`)
+	if code != http.StatusOK || calls != 1 {
+		t.Fatalf("expected engine call for report #1, got code=%d calls=%d out=%v", code, calls, out)
+	}
+	if lastArgs["operator_approved"] != false || lastArgs["cross_street"] != "Świętokrzyska" || lastArgs["source_tier"] != "responder" {
+		t.Fatalf("unexpected engine args: %#v", lastArgs)
+	}
+	if result, _ := out["result"].(map[string]any); result["citation"] != "[Blokada #1], [Raport #1]" {
+		t.Fatalf("engine result not passed through: %v", out)
+	}
+
+	// Lost-user queries are not blockades and must not reach add_blockade.
+	if code, out = replay(`{"id":8}`); code != http.StatusOK || out["skipped"] != true || calls != 1 {
+		t.Fatalf("expected report #8 skipped, got code=%d calls=%d out=%v", code, calls, out)
+	}
+	if code, _ = replay(`{"id":99}`); code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown id, got %d", code)
+	}
+}
+
+func TestBlackBoxExportAndOllamaHealth(t *testing.T) {
+	server, db, _ := setupTestDashboard(t)
+	genesis := strings.Repeat("0", 64)
+	ts := "2026-12-06T00:00:00.000Z"
+	hash := computeAuditHash(genesis, ts, "route", `{}`, "ok")
+	if _, err := db.Exec(`INSERT INTO audit_log (timestamp, actor, action, params_json, result_summary, prev_hash, entry_hash)
+		VALUES (?, 'agent', 'route', '{}', 'ok', ?, ?)`, ts, genesis, hash); err != nil {
+		t.Fatalf("seed audit_log: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	server.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/blackbox/export", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("expected attachment download, got %d %q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+	var export struct {
+		Verification BlackBoxStatus   `json:"verification"`
+		Entries      []AuditLogRecord `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &export); err != nil {
+		t.Fatalf("decode export: %v", err)
+	}
+	if !export.Verification.Valid || len(export.Entries) != 1 || export.Entries[0].EntryHash != hash {
+		t.Fatalf("unexpected export: %+v", export)
+	}
+
+	fakeOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5:7b"}]}`))
+	}))
+	defer fakeOllama.Close()
+	server.config.OllamaHost = fakeOllama.URL
+	server.config.OllamaModel = "qwen2.5:7b"
+	if status := server.checkOllama(context.Background()); !status.Reachable || !status.ModelOK {
+		t.Fatalf("expected model found, got %+v", status)
+	}
+	server.config.OllamaModel = "qwen2.5:3b"
+	if status := server.checkOllama(context.Background()); !status.Reachable || status.ModelOK {
+		t.Fatalf("expected reachable without model, got %+v", status)
+	}
+	fakeOllama.Close()
+	if status := server.checkOllama(context.Background()); status.Reachable {
+		t.Fatalf("expected unreachable Ollama, got %+v", status)
+	}
+}
